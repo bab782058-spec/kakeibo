@@ -32,891 +32,920 @@
 
 <style>
   :root {
+    color-scheme: light;
     --f-num: "Hiragino Kaku Gothic ProN", "Hiragino Sans", "ヒラギノ角ゴ ProN", sans-serif;
     --f-text: "Yu Gothic", "YuGothic", "游ゴシック体", "游ゴシック", sans-serif;
   }
-  body { font-family: var(--f-text); }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  html, body { margin: 0; height: 100%; overflow: hidden; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #F9E9EF; }
+  body { font-family: var(--f-text); font-weight: 500; }
   #root { height: 100%; }
-  .serif { font-family: var(--f-text); font-weight: 700; }
-  .sans { font-family: var(--f-text); font-weight: 500; }
   .num { font-family: var(--f-num); font-weight: 700; font-variant-numeric: tabular-nums; }
-  input, button { font-family: inherit; }
-  button { cursor: pointer; border: none; }
-  @keyframes fadeInOut {
-    0% { opacity: 0; }
-    18% { opacity: 1; }
-    75% { opacity: 1; }
-    100% { opacity: 0; }
-  }
+  input, button { font-family: inherit; font-weight: inherit; }
+  button { cursor: pointer; border: none; background: none; }
+  @keyframes fadeInOut { 0% { opacity: 0; } 18%, 75% { opacity: 1; } 100% { opacity: 0; } }
   .save-pop { animation: fadeInOut 1.1s ease forwards; }
 </style>
 </head>
 <body>
 <div id="root"></div>
 
-<script type="text/babel" data-presets="react">
-const { useState, useEffect, useMemo, useRef } = React;
-
-const C = {
-  paper: "#FFFFFF", paperDeep: "#FFF0F3", line: "#F6D3DC",
-  ink: "#5B444C", inkSoft: "#A58F97", stamp: "#EC7F9B", moss: "#EC7F9B",
-};
-const R = 10; // 角丸はこの1種類だけ(丸は人のスタンプと棒グラフのみ)
-const KEY_BG = "#F7F4F1"; // 電卓の数字キー(オフホワイト)
-const RULE = `1px solid ${C.line}`;
-const FIELD = { background: C.paperDeep, border: "none", borderRadius: R, outline: "none" };
-const STAMP_COLORS = ["#F2A0B8", "#9DC3E6", "#E889A6", "#7FAEDB"];
-// 保存済みメンバーの旧色(オレンジ系)を新パレットに読み替える。データは書き換えない
-const LEGACY_STAMP = { "#FF9270": "#F2A0B8", "#F76C6C": "#9DC3E6", "#E8834A": "#E889A6", "#FF8FA3": "#7FAEDB", "#F4A261": "#F2A0B8", "#D9765A": "#9DC3E6" };
-const stampColor = (c) => LEGACY_STAMP[c] || c;
-
-const fmtYen = (n) => `¥${Math.round(Number(n || 0)).toLocaleString("ja-JP")}`;
-const todayISO = () => new Date().toISOString().slice(0, 10);
+<!-- ============ 1. 計算ロジック(画面にもDBにも依存しない。単体テストはここを対象にする) ============ -->
+<script id="logic">
 const pad2 = (n) => String(n).padStart(2, "0");
+
+/* ---- 日付・金額 ---- */
+// toISOString() はUTCなので使わない(日本時間の朝9時前が前日になる)
+const toISODate = (date) => `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+const todayISO = () => toISODate(new Date());
 const monthKeyOf = (iso) => iso.slice(0, 7);
+const daysInMonth = (year, month) => new Date(year, month, 0).getDate();
+const shiftMonth = (monthKey, delta) => {
+  const [year, month] = monthKey.split("-").map(Number);
+  return monthKeyOf(toISODate(new Date(year, month - 1 + delta, 1)));
+};
+const fmtYen = (amount) => `¥${Math.round(Number(amount || 0)).toLocaleString("ja-JP")}`;
+const fmtMonthJp = (monthKey) => {
+  const [year, month] = monthKey.split("-").map(Number);
+  return `${year}年${month}月`;
+};
 const fmtDateJp = (iso) => {
-  const d = new Date(iso + "T00:00:00");
-  return `${d.getMonth() + 1}月${d.getDate()}日`;
+  const [, month, day] = iso.split("-").map(Number);
+  return `${month}月${day}日`;
 };
-const fmtMonthJp = (mk) => {
-  const [y, m] = mk.split("-").map(Number);
-  return `${y}年${m}月`;
-};
-const shiftMonth = (mk, delta) => {
-  let [y, m] = mk.split("-").map(Number);
-  m += delta;
-  while (m > 12) { m -= 12; y += 1; }
-  while (m < 1) { m += 12; y -= 1; }
-  return `${y}-${pad2(m)}`;
-};
-const daysInMonth = (y, m) => new Date(y, m, 0).getDate();
+const trendMark = (value) => (value > 0 ? "▲" : value < 0 ? "▼" : "―");
 
-const Icon = ({ children, size = 16, color = C.inkSoft, style }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={style}>
-    {children}
-  </svg>
-);
-const BookIcon = (p) => <Icon {...p}><path d="M4 4h11a3 3 0 0 1 3 3v13H7a3 3 0 0 1-3-3V4z"/><path d="M18 4v16"/></Icon>;
-const PlusIcon = (p) => <Icon {...p}><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></Icon>;
-const TagIcon = (p) => <Icon {...p}><path d="M4 11V4h7l9 9-7 7-9-9z"/><circle cx="8" cy="8" r="1"/></Icon>;
-const UsersIcon = (p) => <Icon {...p}><circle cx="8" cy="8" r="3"/><circle cx="16" cy="9" r="3"/><path d="M2 20c0-3.3 2.7-6 6-6s6 2.7 6 6M13 14c3 0 6 2.5 6 6"/></Icon>;
-const XIcon = (p) => <Icon {...p}><path d="M6 6l12 12M18 6L6 18"/></Icon>;
-const GripIcon = (p) => <Icon {...p}><path d="M8 6h.01M8 12h.01M8 18h.01M16 6h.01M16 12h.01M16 18h.01" strokeWidth="2.6"/></Icon>;
-const TrashIcon = (p) => <Icon {...p}><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></Icon>;
-const ChevLeft = (p) => <Icon {...p}><path d="M15 6l-6 6 6 6"/></Icon>;
-const ChevRight = (p) => <Icon {...p}><path d="M9 6l6 6-6 6"/></Icon>;
-const RepeatIcon = (p) => <Icon {...p}><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></Icon>;
-const BackspaceIcon = (p) => <Icon {...p}><path d="M21 4H8l-6 8 6 8h13a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2z"/><path d="M14 10l-4 4M10 10l4 4"/></Icon>;
-const CheckIcon = (p) => <Icon {...p}><path d="M20 6L9 17l-5-5"/></Icon>;
-const RefreshIcon = (p) => <Icon {...p}><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 4v5h-5"/></Icon>;
-const PencilIcon = (p) => <Icon {...p}><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></Icon>;
+/* ---- 電卓: 状態 { tokens: [数値, 演算子, ...], input: "入力中の数字" } ---- */
+const EMPTY_CALC = { tokens: [], input: "0" };
+const MAX_DIGITS = 9;
+const calcTotal = ({ tokens, input }) => {
+  const all = [...tokens, Number(input) || 0];
+  let total = all[0];
+  for (let i = 1; i < all.length; i += 2) total += all[i] === "+" ? all[i + 1] : -all[i + 1];
+  return total;
+};
+const calcPressDigit = (calc, digit) => {
+  const next = calc.input === "0" ? String(Number(digit)) : calc.input + digit;
+  return next.length > MAX_DIGITS ? calc : { ...calc, input: next };
+};
+const calcBackspace = (calc) => ({ ...calc, input: calc.input.slice(0, -1) || "0" });
+const calcPressOperator = (calc, operator) => ({ tokens: [...calc.tokens, Number(calc.input) || 0, operator], input: "0" });
+const calcEquals = (calc) => ({ tokens: [], input: String(calcTotal(calc)) });
+const calcExpression = ({ tokens, input }) =>
+  [...tokens.map((t) => (typeof t === "number" ? t.toLocaleString("ja-JP") : t)), input].join(" ");
 
-function Stamp({ member, size = 32 }) {
-  if (!member) return null;
+/* ---- 並び替え ---- */
+const moveItem = (list, from, to) => {
+  const next = [...list];
+  next.splice(to, 0, ...next.splice(from, 1));
+  return next;
+};
+
+/* ---- 繰り返し記録 ---- */
+// 指定月に発生する仮想の記録を返す。発生しなければ null
+const occurrenceIn = (rule, monthKey) => {
+  if (!rule.anchorDate) return null;
+  const [year, month] = monthKey.split("-").map(Number);
+  const [anchorYear, anchorMonth, anchorDay] = rule.anchorDate.split("-").map(Number);
+  const started = monthKey >= monthKeyOf(rule.anchorDate);
+  const due = rule.frequency === "yearly" ? month === anchorMonth && year >= anchorYear : started;
+  if (!due) return null;
+  const day = Math.min(anchorDay, daysInMonth(year, month));
+  return {
+    id: `rec_${rule.id}_${monthKey}`, recurringId: rule.id, isRecurring: true,
+    amount: rule.amount, tag: rule.tag, memo: rule.memo, memberId: rule.memberId,
+    date: `${monthKey}-${pad2(day)}`,
+  };
+};
+const entriesOfMonth = (entries, recurring, monthKey) => [
+  ...entries.filter((e) => monthKeyOf(e.date) === monthKey),
+  ...recurring.map((rule) => occurrenceIn(rule, monthKey)).filter(Boolean),
+];
+// ある月の1件を編集しても、繰り返しの「開始月」は動かさない(日付の「日」だけ反映)
+const nextAnchorDate = (rule, shownDate, editedDate) => {
+  if (editedDate === shownDate) return rule.anchorDate;
+  if (rule.frequency === "yearly") return rule.anchorDate.slice(0, 4) + editedDate.slice(4);
+  return monthKeyOf(rule.anchorDate) + editedDate.slice(7);
+};
+
+/* ---- 集計 ---- */
+const sumAmount = (entries) => entries.reduce((sum, e) => sum + Number(e.amount), 0);
+// [[キー, 合計], ...] を金額の大きい順に返す
+const totalsBy = (entries, key) => {
+  const totals = {};
+  entries.forEach((e) => { totals[e[key]] = (totals[e[key]] || 0) + Number(e.amount); });
+  return Object.entries(totals).sort((a, b) => b[1] - a[1]);
+};
+const groupByDateDesc = (entries) => {
+  const groups = {};
+  entries.forEach((e) => { (groups[e.date] = groups[e.date] || []).push(e); });
+  return Object.entries(groups).sort((a, b) => b[0].localeCompare(a[0]));
+};
+const percentChange = (current, previous) =>
+  previous > 0 ? Math.round(((current - previous) / previous) * 100) : null;
+const tagTrendOf = (tagName, current, previous) => {
+  const cur = sumAmount(current.filter((e) => e.tag === tagName));
+  const prev = sumAmount(previous.filter((e) => e.tag === tagName));
+  return { cur, diff: cur - prev, pct: percentChange(cur, prev) ?? (cur > 0 ? null : 0) };
+};
+// 割り勘: (全体 − 少ない人の支出) ÷ 2。2人のときだけ計算する
+const splitBill = (members, entries) => {
+  if (members.length !== 2) return null;
+  const [low, high] = members
+    .map((member) => ({ member, sum: sumAmount(entries.filter((e) => e.memberId === member.id)) }))
+    .sort((a, b) => a.sum - b.sum);
+  const amount = high.sum / 2; // (全体 − low) ÷ 2 と同じ
+  return amount > 0 ? { payer: low.member, receiver: high.member, amount } : { even: true };
+};
+</script>
+
+<!-- ============ 2. データ層(Firestoreに触るのはここだけ) ============ -->
+<script id="store">
+const COLLECTIONS = ["members", "tags", "entries", "recurring", "settlements"];
+
+function createStore(db) {
+  const col = (name) => db.collection(name);
+  const reorderTags = (tags) => Promise.all(tags.map((t, order) => col("tags").doc(t.id).update({ order })));
+  return {
+    subscribe(name, onRows, onError) {
+      return col(name).onSnapshot((snap) => onRows(snap.docs.map((d) => ({ id: d.id, ...d.data() }))), onError);
+    },
+    add: (name, data) => col(name).add(data),
+    update: (name, id, data) => col(name).doc(id).update(data),
+    remove: (name, id) => col(name).doc(id).delete(),
+    setPaid: (monthKey, paid) => col("settlements").doc(monthKey).set({ paid }),
+    reorderTags,
+  };
+}
+</script>
+
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useRef } = React;
+
+/* ============ 3. テーマ(色を変えるときはここだけ) ============ */
+const THEME = {
+  background: "linear-gradient(165deg, #F9E9EF, #EEBCC2 80%)",
+  surface: "rgba(255,255,255,0.56)",  // 入力欄・未選択ボタン
+  key: "rgba(255,255,255,0.5)",       // 電卓の数字キー
+  line: "rgba(60,30,40,0.16)",        // 罫線・+−キー
+  ink: "#4E3238",
+  inkSoft: "#7F5F66",
+  accent: "#E0606F",
+  onAccent: "#FFFFFF",
+  members: ["#E0606F", "#A98C83", "#C9668D", "#8A7A9B"],
+};
+const RADIUS = 10;
+const RULE = `1px solid ${THEME.line}`;
+const FIELD = { background: THEME.surface, border: "none", borderRadius: RADIUS, outline: "none", color: THEME.ink };
+const PAGE = { flex: 1, minHeight: 0, display: "flex", flexDirection: "column" };
+const SCROLL = { flex: 1, minHeight: 0, overflowY: "auto" };
+const ELLIPSIS = { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
+const chipStyle = (selected) => ({
+  flexShrink: 0, borderRadius: RADIUS, fontSize: 11,
+  background: selected ? THEME.accent : THEME.surface,
+  color: selected ? THEME.onAccent : THEME.ink,
+});
+// 色は登録順で割り当てる
+const memberColor = (members, id) =>
+  THEME.members[Math.max(0, members.findIndex((m) => m.id === id)) % THEME.members.length];
+
+/* ============ 4. アイコン・共通部品 ============ */
+const ICONS = {
+  book: <React.Fragment><path d="M4 4h11a3 3 0 0 1 3 3v13H7a3 3 0 0 1-3-3V4z"/><path d="M18 4v16"/></React.Fragment>,
+  plus: <React.Fragment><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></React.Fragment>,
+  tag: <React.Fragment><path d="M4 11V4h7l9 9-7 7-9-9z"/><circle cx="8" cy="8" r="1"/></React.Fragment>,
+  users: <React.Fragment><circle cx="8" cy="8" r="3"/><circle cx="16" cy="9" r="3"/><path d="M2 20c0-3.3 2.7-6 6-6s6 2.7 6 6M13 14c3 0 6 2.5 6 6"/></React.Fragment>,
+  close: <path d="M6 6l12 12M18 6L6 18"/>,
+  grip: <path d="M8 6h.01M8 12h.01M8 18h.01M16 6h.01M16 12h.01M16 18h.01" strokeWidth="2.6"/>,
+  trash: <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>,
+  left: <path d="M15 6l-6 6 6 6"/>,
+  right: <path d="M9 6l6 6-6 6"/>,
+  repeat: <React.Fragment><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></React.Fragment>,
+  backspace: <React.Fragment><path d="M21 4H8l-6 8 6 8h13a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2z"/><path d="M14 10l-4 4M10 10l4 4"/></React.Fragment>,
+  check: <path d="M20 6L9 17l-5-5"/>,
+  refresh: <React.Fragment><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 4v5h-5"/></React.Fragment>,
+};
+function Icon({ name, size = 16, color = THEME.inkSoft }) {
   return (
-    <div style={{
-      width: size, height: size, borderRadius: "9999px", background: stampColor(member.color),
-      color: "#fff", display: "flex",
-      alignItems: "center", justifyContent: "center", fontFamily: "var(--f-text)",
-      fontWeight: 700, fontSize: size * 0.42,
-      flexShrink: 0,
-    }} title={member.name}>{member.name.slice(0, 1)}</div>
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      {ICONS[name]}
+    </svg>
   );
 }
 
-function computeTotal(tokens, current) {
-  const cur = Number(current) || 0;
-  if (tokens.length === 0) return cur;
-  let result = tokens[0];
-  for (let j = 1; j < tokens.length; j += 2) {
-    const op = tokens[j];
-    const num = (j + 1 < tokens.length) ? tokens[j + 1] : cur;
-    result = op === "+" ? result + num : result - num;
-  }
-  return result;
+function IconButton({ icon, label, onClick, size, color, padding = 4 }) {
+  return (
+    <button onClick={onClick} aria-label={label} style={{ padding, display: "flex" }}>
+      <Icon name={icon} size={size} color={color} />
+    </button>
+  );
 }
 
-function App() {
-  const [db, setDb] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [members, setMembers] = useState([]);
-  const [entries, setEntries] = useState([]);
-  const [recurring, setRecurring] = useState([]);
-  const [tags, setTags] = useState([]);
-  const [settlements, setSettlements] = useState({});
-  const [confirmPaid, setConfirmPaid] = useState(false);
-  const [view, setView] = useState("add");
+function Stamp({ member, members, size = 32 }) {
+  if (!member) return null;
+  return (
+    <div title={member.name} style={{
+      width: size, height: size, borderRadius: 999, flexShrink: 0,
+      display: "flex", alignItems: "center", justifyContent: "center",
+      background: memberColor(members, member.id), color: THEME.onAccent, fontWeight: 700, fontSize: size * 0.42,
+    }}>{member.name.slice(0, 1)}</div>
+  );
+}
+
+function TagChips({ tags, selected, onSelect, padding = "4px 10px", gap = 5, style }) {
+  return (
+    <div style={{ display: "flex", gap, overflowX: "auto", flexShrink: 0, paddingBottom: 2, ...style }}>
+      {tags.map((t) => (
+        <button key={t.id} onClick={() => onSelect(t.name)} style={{ ...chipStyle(selected === t.name), padding }}>{t.name}</button>
+      ))}
+    </div>
+  );
+}
+
+function MemberPicker({ members, selectedId, onSelect, size = 28 }) {
+  return (
+    <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
+      {members.map((m) => (
+        <button key={m.id} onClick={() => onSelect(m.id)} style={{ padding: 0, opacity: selectedId === m.id ? 1 : 0.4 }}>
+          <Stamp member={m} members={members} size={size} />
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function AddForm({ value, onChange, onSubmit, placeholder, disabled }) {
+  return (
+    <form onSubmit={(ev) => { ev.preventDefault(); if (!disabled) onSubmit(); }}
+      style={{ display: "flex", gap: 8, flexShrink: 0, paddingTop: 10, borderTop: RULE, marginTop: 8 }}>
+      <input value={value} onChange={(ev) => onChange(ev.target.value)} placeholder={placeholder}
+        style={{ flex: 1, minWidth: 0, padding: "7px 10px", fontSize: 12, ...FIELD }} />
+      <button type="submit" disabled={disabled} style={{
+        padding: "0 16px", background: THEME.accent, color: THEME.onAccent, borderRadius: RADIUS, fontSize: 12,
+        opacity: disabled ? 0.5 : 1,
+      }}>追加</button>
+    </form>
+  );
+}
+
+function ListScreen({ title, isEmpty, emptyText, children, form }) {
+  return (
+    <div style={{ ...PAGE, padding: "14px 16px" }}>
+      <h2 style={{ color: THEME.ink, fontSize: 15, margin: "0 0 4px" }}>{title}</h2>
+      <div style={{ ...SCROLL, display: "flex", flexDirection: "column", gap: 6 }}>
+        {children}
+        {isEmpty && <p style={{ color: THEME.inkSoft, fontSize: 12 }}>{emptyText}</p>}
+      </div>
+      {form}
+    </div>
+  );
+}
+
+/* ============ 5. フック(状態とふるまい) ============ */
+// 全コレクションを購読する
+function useCloudData() {
+  const [store, setStore] = useState(null);
+  const [data, setData] = useState({});
   const [error, setError] = useState("");
-  const [viewMonth, setViewMonth] = useState(monthKeyOf(todayISO()));
-
-  const [newName, setNewName] = useState("");
-  const [newTag, setNewTag] = useState("");
-
-  const [calcTokens, setCalcTokens] = useState([]);
-  const [calcInput, setCalcInput] = useState("0");
-  const [tag, setTag] = useState("");
-  const [memo, setMemo] = useState("");
-  const [date, setDate] = useState(todayISO());
-  const [memberId, setMemberId] = useState(null);
-  const [isRecurring, setIsRecurring] = useState(false);
-  const [freq, setFreq] = useState("monthly");
-  const [editEntryId, setEditEntryId] = useState(null);
-  const [editAmount, setEditAmount] = useState("");
-  const [editTag, setEditTag] = useState("");
-  const [editDate, setEditDate] = useState("");
-  const [editMemo, setEditMemo] = useState("");
-  const [editMemberId, setEditMemberId] = useState(null);
-  const [justSaved, setJustSaved] = useState(false);
-
-  const [isOffline, setIsOffline] = useState(!navigator.onLine);
 
   useEffect(() => {
     try {
       firebase.initializeApp(window.FIREBASE_CONFIG);
-      const fdb = firebase.firestore();
-      fdb.enablePersistence({ synchronizeTabs: true }).catch(() => {});
-      setDb(fdb);
-    } catch (err) {
+      const db = firebase.firestore();
+      db.enablePersistence({ synchronizeTabs: true }).catch(() => {});
+      setStore(createStore(db));
+    } catch {
       setError("Firebaseへの接続に失敗しました。");
-      setLoading(false);
     }
-    const onOnline = () => setIsOffline(false);
-    const onOffline = () => setIsOffline(true);
-    window.addEventListener("online", onOnline);
-    window.addEventListener("offline", onOffline);
-    return () => { window.removeEventListener("online", onOnline); window.removeEventListener("offline", onOffline); };
   }, []);
 
   useEffect(() => {
-    if (!db) return;
-    let loadedCount = 0;
-    let done = false;
-    const markLoaded = () => { loadedCount++; if (loadedCount >= 5 && !done) { done = true; setLoading(false); } };
-    const timeout = setTimeout(() => {
-      if (!done) { done = true; setError("接続がタイムアウトしました。Firestoreの設定を確認してください。"); setLoading(false); }
-    }, 10000);
+    if (!store) return;
+    const unsubscribes = COLLECTIONS.map((name) => store.subscribe(
+      name,
+      (rows) => setData((prev) => ({ ...prev, [name]: rows })),
+      () => { setError("データの取得に失敗しました。"); setData((prev) => ({ ...prev, [name]: [] })); },
+    ));
+    return () => unsubscribes.forEach((unsubscribe) => unsubscribe());
+  }, [store]);
 
-    const unsubM = db.collection("members").onSnapshot((snap) => {
-      setMembers(snap.docs.map((d) => ({ id: d.id, ...d.data() }))); markLoaded();
-    }, () => { setError("メンバーの取得に失敗しました。"); markLoaded(); });
-    const unsubT = db.collection("tags").onSnapshot((snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, name: d.data().name, order: d.data().order ?? 0 }));
-      list.sort((a, b) => a.order - b.order);
-      setTags(list); markLoaded();
-    }, () => { setError("タグの取得に失敗しました。"); markLoaded(); });
-    const unsubE = db.collection("entries").onSnapshot((snap) => {
-      setEntries(snap.docs.map((d) => ({ id: d.id, ...d.data() }))); markLoaded();
-    }, () => { setError("記録の取得に失敗しました。"); markLoaded(); });
-    const unsubR = db.collection("recurring").onSnapshot((snap) => {
-      setRecurring(snap.docs.map((d) => ({ id: d.id, ...d.data() }))); markLoaded();
-    }, () => { setError("繰り返し設定の取得に失敗しました。"); markLoaded(); });
-    const unsubS = db.collection("settlements").onSnapshot((snap) => {
-      const obj = {};
-      snap.docs.forEach((d) => { obj[d.id] = !!d.data().paid; });
-      setSettlements(obj); markLoaded();
-    }, () => { setError("支払い状況の取得に失敗しました。"); markLoaded(); });
-
-    return () => { clearTimeout(timeout); unsubM(); unsubT(); unsubE(); unsubR(); unsubS(); };
-  }, [db]);
-
-  useEffect(() => { if (members.length && !memberId) setMemberId(members[0].id); }, [members]);
-  useEffect(() => { if (tags.length && !tag) setTag(tags[0].name); }, [tags]);
-  useEffect(() => { setConfirmPaid(false); }, [viewMonth]);
+  const loaded = COLLECTIONS.every((name) => data[name]);
+  const [timedOut, setTimedOut] = useState(false);
   useEffect(() => {
-    if (!confirmPaid) return;
-    const t = setTimeout(() => setConfirmPaid(false), 2500);
-    return () => clearTimeout(t);
-  }, [confirmPaid]);
+    if (loaded) return;
+    const timer = setTimeout(() => setTimedOut(true), 10000);
+    return () => clearTimeout(timer);
+  }, [loaded]);
 
-  const isPaid = !!settlements[viewMonth];
-  const handlePaidTap = async () => {
-    if (!confirmPaid) { setConfirmPaid(true); return; }
-    setConfirmPaid(false);
-    try { await db.collection("settlements").doc(viewMonth).set({ paid: !isPaid }); }
-    catch { setError("支払い状況の更新に失敗しました。"); }
+  // オフラインでは書き込みの完了が返らないので、画面側は待たずに失敗だけ拾う
+  const write = (promise, failureMessage) => promise.catch(() => setError(failureMessage));
+
+  return {
+    store, write,
+    loading: !loaded && !timedOut && !error,
+    error: error || (timedOut && !loaded ? "接続がタイムアウトしました。Firestoreの設定を確認してください。" : ""),
+    members: data.members || [],
+    tags: [...(data.tags || [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
+    entries: data.entries || [],
+    recurring: data.recurring || [],
+    paidMonths: Object.fromEntries((data.settlements || []).map((s) => [s.id, !!s.paid])),
   };
+}
 
-  const [hiddenIds, setHiddenIds] = useState({});
-  const [pendingDeletes, setPendingDeletes] = useState([]);
-  const pendingTimers = useRef({});
+// 削除は3.5秒後に実行し、それまでは取り消せる
+function useUndoableDelete() {
+  const [pending, setPending] = useState([]);
+  const [hidden, setHidden] = useState({});
+  const timers = useRef({});
+  const unqueue = (key) => setPending((prev) => prev.filter((p) => p.key !== key));
 
-  const deleteWithUndo = (key, label, deleteFn) => {
-    setHiddenIds((prev) => ({ ...prev, [key]: true }));
-    setPendingDeletes((prev) => [...prev.filter((p) => p.key !== key), { key, label }]);
-    pendingTimers.current[key] = setTimeout(async () => {
-      delete pendingTimers.current[key];
-      setPendingDeletes((prev) => prev.filter((p) => p.key !== key));
-      try { await deleteFn(); } catch { setError("削除に失敗しました。"); }
-    }, 3500);
+  const requestDelete = (key, label, execute) => {
+    clearTimeout(timers.current[key]);
+    setHidden((prev) => ({ ...prev, [key]: true }));
+    setPending((prev) => [...prev.filter((p) => p.key !== key), { key, label }]);
+    timers.current[key] = setTimeout(() => { unqueue(key); execute(); }, 3500);
   };
-  const undoDelete = (key) => {
-    if (pendingTimers.current[key]) { clearTimeout(pendingTimers.current[key]); delete pendingTimers.current[key]; }
-    setHiddenIds((prev) => { const n = { ...prev }; delete n[key]; return n; });
-    setPendingDeletes((prev) => prev.filter((p) => p.key !== key));
+  const undo = (key) => {
+    clearTimeout(timers.current[key]);
+    unqueue(key);
+    setHidden((prev) => ({ ...prev, [key]: false }));
   };
+  const visible = (prefix, rows) => rows.filter((row) => !hidden[`${prefix}:${row.id}`]);
+  return { pending, requestDelete, undo, visible };
+}
 
-  const addMember = async () => {
-    if (!newName.trim() || !db) return;
-    const color = STAMP_COLORS[members.length % STAMP_COLORS.length];
-    try { await db.collection("members").add({ name: newName.trim(), color }); setNewName(""); }
-    catch { setError("メンバーの追加に失敗しました。"); }
+function useOnline() {
+  const [online, setOnline] = useState(navigator.onLine);
+  useEffect(() => {
+    const update = () => setOnline(navigator.onLine);
+    window.addEventListener("online", update);
+    window.addEventListener("offline", update);
+    return () => { window.removeEventListener("online", update); window.removeEventListener("offline", update); };
+  }, []);
+  return online;
+}
+
+// 左スワイプで削除ボタンを出す
+const SWIPE_WIDTH = 72;
+function useSwipe() {
+  const [swipe, setSwipe] = useState({ id: null, x: 0, moving: false });
+  const start = useRef(null);
+  const handlers = (id) => ({
+    onTouchStart: (ev) => {
+      const { clientX, clientY } = ev.touches[0];
+      start.current = { x: clientX, y: clientY, base: swipe.id === id ? swipe.x : 0, horizontal: null };
+    },
+    onTouchMove: (ev) => {
+      const s = start.current;
+      if (!s) return;
+      const dx = ev.touches[0].clientX - s.x;
+      const dy = ev.touches[0].clientY - s.y;
+      if (s.horizontal === null && Math.max(Math.abs(dx), Math.abs(dy)) > 8) s.horizontal = Math.abs(dx) > Math.abs(dy);
+      if (s.horizontal) setSwipe({ id, x: Math.max(-SWIPE_WIDTH, Math.min(0, s.base + dx)), moving: true });
+    },
+    onTouchEnd: () => {
+      setSwipe((prev) => ({ id: prev.id, x: prev.x < -SWIPE_WIDTH / 2 ? -SWIPE_WIDTH : 0, moving: false }));
+      start.current = null;
+    },
+  });
+  const offsetOf = (id) => (swipe.id === id ? swipe.x : 0);
+  const close = () => setSwipe({ id: null, x: 0, moving: false });
+  return { handlers, offsetOf, moving: swipe.moving, close };
+}
+
+// つまみをドラッグして並び替える(指・マウス共通)
+// 並び替え中は行のDOMが移動してつまみがイベントを失うので、window で受ける
+const ROW_HEIGHT = 42;
+function useDragReorder(items, onReorder) {
+  const [drag, setDrag] = useState(null); // { id, from, to, offset }
+
+  const startDrag = (id) => (ev) => {
+    const startY = ev.clientY;
+    const from = items.findIndex((x) => x.id === id);
+    let to = from;
+    const move = (e) => {
+      const delta = e.clientY - startY;
+      to = Math.max(0, Math.min(items.length - 1, from + Math.round(delta / ROW_HEIGHT)));
+      setDrag({ id, from, to, offset: delta - (to - from) * ROW_HEIGHT });
+    };
+    const finish = (e) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      setDrag(null);
+      if (e.type === "pointerup" && to !== from) onReorder(moveItem(items, from, to));
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+    setDrag({ id, from, to, offset: 0 });
   };
-  const removeMember = (m) => {
-    deleteWithUndo(`m_${m.id}`, `${m.name}を削除しました`, () => db.collection("members").doc(m.id).delete());
-  };
-  const addTag = async () => {
-    const t = newTag.trim();
-    if (!t || tags.some((x) => x.name === t) || !db) return;
-    try { await db.collection("tags").add({ name: t, order: tags.length }); setNewTag(""); }
-    catch { setError("タグの追加に失敗しました。"); }
-  };
-  const removeTag = (t) => {
-    deleteWithUndo(`t_${t.id}`, `${t.name}を削除しました`, () => db.collection("tags").doc(t.id).delete());
-  };
-  const moveTag = async (index, dir) => {
-    const target = index + dir;
-    if (target < 0 || target >= tags.length || !db) return;
-    const next = [...tags];
-    [next[index], next[target]] = [next[target], next[index]];
-    try {
-      await Promise.all(next.map((t, i) => db.collection("tags").doc(t.id).update({ order: i })));
-    } catch { setError("並び替えに失敗しました。"); }
-  };
+  const ordered = drag ? moveItem(items, drag.from, drag.to) : items;
+  return { ordered, startDrag, dragId: drag?.id, offset: drag?.offset || 0 };
+}
 
-  // タグのドラッグ並び替え
-  const [dragId, setDragId] = useState(null);
-  const [dragOffset, setDragOffset] = useState(0);
-  const [dragOrder, setDragOrder] = useState(null);
-  const dragStartY = useRef(0);
-  const dragOrigIndex = useRef(0);
-  const ITEM_H = 42;
-
-  const displayTags = (dragOrder || tags).filter((t) => !hiddenIds[`t_${t.id}`]);
-  const visibleMembers = useMemo(() => members.filter((m) => !hiddenIds[`m_${m.id}`]), [members, hiddenIds]);
-  const visibleTags = useMemo(() => tags.filter((t) => !hiddenIds[`t_${t.id}`]), [tags, hiddenIds]);
-
-  const handleDragStart = (t, index, clientY) => {
-    dragStartY.current = clientY;
-    dragOrigIndex.current = index;
-    setDragId(t.id);
-    setDragOffset(0);
-    setDragOrder(tags);
-  };
-  const handleDragMove = (t, clientY) => {
-    if (dragId !== t.id) return;
-    const delta = clientY - dragStartY.current;
-    const shift = Math.round(delta / ITEM_H);
-    if (shift !== 0) {
-      const newIndex = Math.min(tags.length - 1, Math.max(0, dragOrigIndex.current + shift));
-      if (newIndex !== dragOrigIndex.current) {
-        setDragOrder((prev) => {
-          const cur = prev || tags;
-          const fromIndex = cur.findIndex((x) => x.id === t.id);
-          if (fromIndex === -1 || fromIndex === newIndex) return cur;
-          const next = [...cur];
-          const [item] = next.splice(fromIndex, 1);
-          next.splice(newIndex, 0, item);
-          return next;
-        });
-        dragStartY.current += (newIndex - dragOrigIndex.current) * ITEM_H;
-        dragOrigIndex.current = newIndex;
-      }
-    }
-    setDragOffset(clientY - dragStartY.current);
-  };
-  const handleDragEnd = async () => {
-    const finalOrder = dragOrder;
-    setDragId(null); setDragOffset(0); setDragOrder(null);
-    if (!finalOrder || !db) return;
-    try {
-      await Promise.all(finalOrder.map((t2, idx) => db.collection("tags").doc(t2.id).update({ order: idx })));
-    } catch { setError("並び替えに失敗しました。"); }
-  };
-
-  // 履歴のスワイプ削除
-  const [swipeId, setSwipeId] = useState(null);
-  const [swipeX, setSwipeX] = useState(0);
-  const swipeStartX = useRef(0);
-  const swipeStartY = useRef(0);
-  const swipeActive = useRef(false);
-  const onRowTouchStart = (id, ev) => {
-    swipeStartX.current = ev.touches[0].clientX;
-    swipeStartY.current = ev.touches[0].clientY;
-    swipeActive.current = false;
-    setSwipeId(id);
-    setSwipeX((prev) => (id === swipeId ? prev : 0));
-  };
-  const onRowTouchMove = (id, ev) => {
-    if (swipeId !== id) return;
-    const dx = ev.touches[0].clientX - swipeStartX.current;
-    const dy = ev.touches[0].clientY - swipeStartY.current;
-    if (!swipeActive.current) {
-      if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) swipeActive.current = true;
-      else if (Math.abs(dy) > 8) return;
-    }
-    if (swipeActive.current) {
-      ev.preventDefault();
-      setSwipeX(Math.max(-72, Math.min(0, dx)));
-    }
-  };
-  const onRowTouchEnd = (id) => {
-    if (swipeId !== id) return;
-    setSwipeX((cur) => (swipeActive.current && cur < -36 ? -72 : 0));
-    swipeActive.current = false;
-  };
-
-  const resetCalc = () => { setCalcTokens([]); setCalcInput("0"); };
-  const pressDigit = (d) => setCalcInput((cur) => (cur === "0" ? d : cur.length < 9 ? cur + d : cur));
-  const pressBackspace = () => setCalcInput((cur) => (cur.length > 1 ? cur.slice(0, -1) : "0"));
-  const pressOp = (op) => { setCalcTokens((t) => [...t, Number(calcInput) || 0, op]); setCalcInput("0"); };
-  const pressEquals = () => { const r = computeTotal(calcTokens, calcInput); setCalcTokens([]); setCalcInput(String(r)); };
-  const liveTotal = useMemo(() => computeTotal(calcTokens, calcInput), [calcTokens, calcInput]);
-  const exprPreview = useMemo(() => {
-    const parts = calcTokens.map((t, i) => (typeof t === "number" ? t.toLocaleString("ja-JP") : t));
-    return [...parts, calcInput].join(" ");
-  }, [calcTokens, calcInput]);
-
-  const addEntry = async () => {
-    const val = Math.round(liveTotal);
-    if (!val || val <= 0 || !memberId || !tag || !db) return;
-    try {
-      if (isRecurring) {
-        await db.collection("recurring").add({ amount: val, tag, memo: memo.trim(), memberId, anchorDate: date, frequency: freq });
-      } else {
-        await db.collection("entries").add({ amount: val, tag, memo: memo.trim(), date, memberId });
-      }
-      resetCalc(); setMemo(""); setIsRecurring(false);
-      setJustSaved(true);
-      setTimeout(() => setJustSaved(false), 900);
-    } catch { setError("記録の保存に失敗しました。"); }
-  };
-  const removeEntry = (e) => {
-    deleteWithUndo(`e_${e.id}`, `${e.tag}(${fmtYen(e.amount)})を削除しました`, () => {
-      return e.isRecurring
-        ? db.collection("recurring").doc(e.recurringId).delete()
-        : db.collection("entries").doc(e.id).delete();
-    });
-  };
-  const startEditEntry = (e) => {
-    setEditEntryId(e.id);
-    setEditAmount(String(e.amount));
-    setEditTag(e.tag);
-    setEditDate(e.date);
-    setEditMemo(e.memo || "");
-    setEditMemberId(e.memberId);
-  };
-  const saveEditEntry = async (e) => {
-    const val = Math.round(Number(editAmount)) || 0;
-    if (val <= 0 || !editTag || !editMemberId) return;
-    setEditEntryId(null);
-    try {
-      if (e.isRecurring) {
-        await db.collection("recurring").doc(e.recurringId).update({ amount: val, tag: editTag, anchorDate: editDate, memo: editMemo.trim(), memberId: editMemberId });
-      } else {
-        await db.collection("entries").doc(e.id).update({ amount: val, tag: editTag, date: editDate, memo: editMemo.trim(), memberId: editMemberId });
-      }
-    } catch { setError("記録の更新に失敗しました。"); }
-  };
-
-  // 指定した月について、実際の記録 + 繰り返しの仮想記録 を合成する
-  const getMonthEntries = (mk) => {
-    const [y, m] = mk.split("-").map(Number);
-    const actual = entries.filter((e) => monthKeyOf(e.date) === mk);
-    const virtual = [];
-    recurring.forEach((r) => {
-      if (!r.anchorDate) return;
-      const [ay, am, ad] = r.anchorDate.split("-").map(Number);
-      if (r.frequency === "monthly") {
-        if (y > ay || (y === ay && m >= am)) {
-          const day = Math.min(ad, daysInMonth(y, m));
-          virtual.push({ id: `rec_${r.id}_${mk}`, amount: r.amount, tag: r.tag, memo: r.memo, memberId: r.memberId, date: `${y}-${pad2(m)}-${pad2(day)}`, isRecurring: true, recurringId: r.id, freq: r.frequency });
-        }
-      } else if (r.frequency === "yearly") {
-        if (m === am && y >= ay) {
-          virtual.push({ id: `rec_${r.id}_${mk}`, amount: r.amount, tag: r.tag, memo: r.memo, memberId: r.memberId, date: `${y}-${pad2(am)}-${pad2(ad)}`, isRecurring: true, recurringId: r.id, freq: r.frequency });
-        }
-      }
-    });
-    return [...actual, ...virtual];
-  };
-
-  const monthEntriesRaw = useMemo(() => getMonthEntries(viewMonth), [entries, recurring, viewMonth]);
-  const prevMonthEntriesRaw = useMemo(() => getMonthEntries(shiftMonth(viewMonth, -1)), [entries, recurring, viewMonth]);
-  const monthEntries = useMemo(() => monthEntriesRaw.filter((e) => !hiddenIds[`e_${e.id}`]), [monthEntriesRaw, hiddenIds]);
-  const prevMonthEntries = useMemo(() => prevMonthEntriesRaw.filter((e) => !hiddenIds[`e_${e.id}`]), [prevMonthEntriesRaw, hiddenIds]);
-
-  const monthTotal = useMemo(() => monthEntries.reduce((s, e) => s + Number(e.amount), 0), [monthEntries]);
-  const prevMonthTotal = useMemo(() => prevMonthEntries.reduce((s, e) => s + Number(e.amount), 0), [prevMonthEntries]);
-  const pctChange = prevMonthTotal > 0 ? Math.round(((monthTotal - prevMonthTotal) / prevMonthTotal) * 100) : null;
-
-  // タグを1つ選んでその前月比を見る
-  const [trendTag, setTrendTag] = useState("");
-  useEffect(() => { if (tags.length && !trendTag) setTrendTag(tags[0].name); }, [tags]);
-  const tagTrend = useMemo(() => {
-    if (!trendTag) return null;
-    const cur = monthEntries.filter((e) => e.tag === trendTag).reduce((s, e) => s + Number(e.amount), 0);
-    const prev = prevMonthEntries.filter((e) => e.tag === trendTag).reduce((s, e) => s + Number(e.amount), 0);
-    const diff = cur - prev;
-    const pct = prev > 0 ? Math.round((diff / prev) * 100) : (cur > 0 ? null : 0);
-    return { cur, prev, diff, pct };
-  }, [monthEntries, prevMonthEntries, trendTag]);
-
-  const byTag = useMemo(() => {
-    const map = {};
-    monthEntries.forEach((e) => { map[e.tag] = (map[e.tag] || 0) + Number(e.amount); });
-    return Object.entries(map).sort((a, b) => b[1] - a[1]);
-  }, [monthEntries]);
-  const maxTag = byTag.length ? byTag[0][1] : 1;
-
-  const byMember = useMemo(() => {
-    const map = {};
-    monthEntries.forEach((e) => { map[e.memberId] = (map[e.memberId] || 0) + Number(e.amount); });
-    return Object.entries(map).sort((a, b) => b[1] - a[1]);
-  }, [monthEntries]);
-  const maxMember = byMember.length ? byMember[0][1] : 1;
-
-  const split = useMemo(() => {
-    if (members.length !== 2) return null;
-    const [m1, m2] = members;
-    const s1 = monthEntries.filter((e) => e.memberId === m1.id).reduce((s, e) => s + Number(e.amount), 0);
-    const s2 = monthEntries.filter((e) => e.memberId === m2.id).reduce((s, e) => s + Number(e.amount), 0);
-    const total = s1 + s2;
-    if (total === 0) return { even: true };
-    const low = s1 <= s2 ? m1 : m2;
-    const high = s1 <= s2 ? m2 : m1;
-    const lowSum = Math.min(s1, s2);
-    const amount = (total - lowSum) / 2;
-    if (Math.round(amount) === 0) return { even: true };
-    return { payer: low, receiver: high, amount };
-  }, [members, monthEntries]);
-
-  const grouped = useMemo(() => {
-    const map = {};
-    monthEntries.forEach((e) => { map[e.date] = map[e.date] || []; map[e.date].push(e); });
-    return Object.entries(map).sort((a, b) => (a[0] < b[0] ? 1 : -1));
-  }, [monthEntries]);
-
-  const memberOf = (id) => members.find((m) => m.id === id);
-
-  if (loading) {
-    return <div style={{ background: C.paper, height: "100%", display: "flex", alignItems: "center", justifyContent: "center" }}>
-      <p className="sans" style={{ color: C.inkSoft }}>読み込み中…</p>
-    </div>;
-  }
-
-  const page = { flex: 1, minHeight: 0, display: "flex", flexDirection: "column" };
-  const scrollArea = { flex: 1, minHeight: 0, overflowY: "auto" };
-
+/* ============ 6. 記録画面 ============ */
+function CalcKey({ children, onClick, background = THEME.key, color = THEME.ink }) {
   return (
-    <div style={{ background: C.paper, height: "100%", display: "flex", justifyContent: "center" }}>
-      <div style={{ width: "100%", maxWidth: 448, height: "100%", display: "flex", flexDirection: "column" }}>
+    <button onClick={onClick} className="num" style={{
+      width: "100%", height: "100%", borderRadius: RADIUS, background, color, fontSize: 18,
+      display: "flex", alignItems: "center", justifyContent: "center",
+    }}>{children}</button>
+  );
+}
 
-        <div style={{ flexShrink: 0, height: "calc(env(safe-area-inset-top, 0px) + 12px)", background: C.paper }} />
-
-        {isOffline && (
-          <div className="sans" style={{ padding: "5px 16px", background: C.paperDeep, color: C.ink, fontSize: 11, textAlign: "center", flexShrink: 0 }}>
-            オフライン中・つながったら自動で同期されます
-          </div>
-        )}
-
-        {error && (
-          <div className="sans" style={{ padding: "6px 16px", background: C.paper, borderBottom: `1px solid ${C.stamp}`, color: C.stamp, fontSize: 11 }}>{error}</div>
-        )}
-
-        {view === "home" && (
-          <div style={page}>
-            <div style={{ padding: "4px 20px 12px", flexShrink: 0, borderBottom: RULE }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <button onClick={() => setViewMonth((v) => shiftMonth(v, -1))} style={{ background: "none", padding: 4, display: "flex" }}><ChevLeft color={C.inkSoft} size={18} /></button>
-                  <span className="num" style={{ color: C.ink, fontSize: 15 }}>{fmtMonthJp(viewMonth)}</span>
-                  <button onClick={() => setViewMonth((v) => shiftMonth(v, 1))} style={{ background: "none", padding: 4, display: "flex" }}><ChevRight color={C.inkSoft} size={18} /></button>
-                </div>
-                <button
-                  onClick={() => { window.location.href = window.location.pathname + "?_=" + Date.now(); }}
-                  style={{ background: "none", padding: 6, display: "flex" }}
-                  aria-label="最新版に更新"
-                >
-                  <RefreshIcon size={15} color={C.inkSoft} />
-                </button>
-              </div>
-              <div style={{ marginTop: 8 }}>
-                <div className="sans" style={{ color: C.inkSoft, fontSize: 11 }}>合計</div>
-                <div style={{ display: "flex", alignItems: "baseline", gap: 10 }}>
-                  <div className="num" style={{ color: C.ink, fontSize: 32, lineHeight: 1.15 }}>{fmtYen(monthTotal)}</div>
-                  {pctChange !== null && (
-                    <span className="num" style={{ fontSize: 11, color: C.stamp }}>
-                      {pctChange > 0 ? "▲" : pctChange < 0 ? "▼" : "―"} {Math.abs(pctChange)}% 先月比
-                    </span>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {split && (
-              <div className="sans" style={{ flexShrink: 0, margin: "0 16px", padding: "8px 2px", borderBottom: RULE, fontSize: 12, color: C.ink, display: "flex", alignItems: "center", gap: 6 }}>
-                {split.even ? (
-                  <span>今のところ割り勘の差はありません</span>
-                ) : (
-                  <React.Fragment>
-                    <Stamp member={split.payer} size={20} />
-                    <span style={{ flex: 1, textDecoration: isPaid ? "line-through" : "none", opacity: isPaid ? 0.5 : 1 }}>
-                      {split.payer.name}が{split.receiver.name}に <span className="num" style={{ fontWeight: 700 }}>{fmtYen(split.amount)}</span> 払う
-                    </span>
-                    <button onClick={handlePaidTap} className="sans" style={{
-                      flexShrink: 0, display: "flex", alignItems: "center", gap: 3, padding: "4px 8px", borderRadius: R, fontSize: 11,
-                      background: isPaid ? C.moss : confirmPaid ? C.line : C.paperDeep,
-                      color: isPaid ? "#fff" : confirmPaid ? C.ink : C.inkSoft,
-                      border: `1px solid ${isPaid ? C.moss : confirmPaid ? C.line : C.paperDeep}`,
-                    }}>
-                      <CheckIcon size={11} color={isPaid ? "#fff" : confirmPaid ? C.ink : C.inkSoft} />
-                      {isPaid ? "支払い済み" : confirmPaid ? "もう一度タップ" : "未払い"}
-                    </button>
-                  </React.Fragment>
-                )}
-              </div>
-            )}
-
-            <div style={{ flexShrink: 0, margin: "0 16px", padding: "8px 2px", borderBottom: RULE }}>
-              <div style={{ display: "flex", gap: 5, overflowX: "auto", paddingBottom: 4 }}>
-                {tags.map((tg) => (
-                  <button key={tg.id} onClick={() => setTrendTag(tg.name)} className="sans" style={{
-                    flexShrink: 0, borderRadius: R, padding: "3px 10px", fontSize: 11,
-                    border: `1px solid ${trendTag === tg.name ? C.stamp : C.paperDeep}`,
-                    background: trendTag === tg.name ? C.stamp : C.paperDeep, color: trendTag === tg.name ? "#fff" : C.inkSoft,
-                  }}>{tg.name}</button>
-                ))}
-              </div>
-              {tagTrend && (
-                <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", marginTop: 4 }}>
-                  <span className="sans" style={{ fontSize: 11, color: C.inkSoft }}>{trendTag}・今月 {fmtYen(tagTrend.cur)}</span>
-                  <span className="num" style={{
-                    fontSize: 11, fontWeight: 700,
-                    color: tagTrend.diff > 0 ? C.stamp : tagTrend.diff < 0 ? C.ink : C.inkSoft,
-                  }}>
-                    {tagTrend.diff > 0 ? "▲" : tagTrend.diff < 0 ? "▼" : "―"} {fmtYen(Math.abs(tagTrend.diff))}
-                    {tagTrend.pct !== null && ` (${tagTrend.pct > 0 ? "+" : ""}${tagTrend.pct}%)`} 先月比
-                  </span>
-                </div>
-              )}
-            </div>
-
-            <div style={{ flexShrink: 0, display: "flex", gap: 10, margin: "8px 16px 0" }}>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div className="sans" style={{ fontSize: 11, color: C.inkSoft, marginBottom: 3 }}>タグ別</div>
-                <div style={{ maxHeight: 86, overflowY: "auto" }}>
-                {byTag.map(([t, sum]) => (
-                  <div key={t} style={{ display: "flex", alignItems: "center", gap: 4, marginBottom: 2 }}>
-                    <span className="sans" style={{ fontSize: 10, color: C.inkSoft, width: 36, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t}</span>
-                    <div style={{ flex: 1, height: 4, borderRadius: 999, background: C.paperDeep }}>
-                      <div style={{ width: `${(sum / maxTag) * 100}%`, height: 4, borderRadius: 999, background: C.stamp, opacity: 0.75 }} />
-                    </div>
-                    <span className="num" style={{ fontSize: 10, color: C.ink }}>{fmtYen(sum)}</span>
-                  </div>
-                ))}
-                {byTag.length === 0 && <div className="sans" style={{ fontSize: 11, color: C.inkSoft }}>記録なし</div>}
-                </div>
-              </div>
-              <div style={{ flex: 1 }}>
-                <div className="sans" style={{ fontSize: 11, color: C.inkSoft, marginBottom: 3 }}>人別</div>
-                {byMember.map(([mid, sum]) => {
-                  const m = memberOf(mid);
-                  if (!m) return null;
-                  return (
-                    <div key={mid} style={{ display: "flex", alignItems: "center", gap: 4, marginBottom: 2 }}>
-                      <span className="sans" style={{ fontSize: 10, color: C.inkSoft, width: 30, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{m.name}</span>
-                      <div style={{ flex: 1, height: 4, borderRadius: 999, background: C.paperDeep }}>
-                        <div style={{ width: `${(sum / maxMember) * 100}%`, height: 4, borderRadius: 999, background: stampColor(m.color), opacity: 0.75 }} />
-                      </div>
-                      <span className="num" style={{ fontSize: 10, color: C.ink }}>{fmtYen(sum)}</span>
-                    </div>
-                  );
-                })}
-                {byMember.length === 0 && <div className="sans" style={{ fontSize: 11, color: C.inkSoft }}>記録なし</div>}
-              </div>
-            </div>
-
-            <div style={{ ...scrollArea, margin: "8px 16px 8px" }}>
-              {monthEntries.length === 0 ? (
-                <div className="sans" style={{ textAlign: "center", padding: "24px 0", color: C.inkSoft, fontSize: 12, border: `1px dashed ${C.line}`, borderRadius: R }}>
-                  この月の記録はまだありません。
-                </div>
-              ) : grouped.map(([d, list]) => (
-                <div key={d} style={{ marginBottom: 8 }}>
-                  <div className="num" style={{ color: C.inkSoft, fontSize: 12, paddingBottom: 2 }}>{fmtDateJp(d)}</div>
-                  <div>
-                    {list.map((e, i) => (
-                      editEntryId === e.id ? (
-                        <div key={e.id} className="sans" style={{ padding: "10px", borderBottom: RULE, borderLeft: `3px solid ${C.stamp}` }}>
-                          <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
-                            <input type="number" inputMode="numeric" value={editAmount} onChange={(ev) => setEditAmount(ev.target.value)}
-                              className="num" style={{ width: 90, padding: "5px 8px", fontSize: 13, color: C.ink, ...FIELD }} />
-                            <input type="date" value={editDate} onChange={(ev) => setEditDate(ev.target.value)}
-                              className="sans" style={{ flex: 1, padding: "5px 8px", fontSize: 11, color: C.ink, ...FIELD }} />
-                          </div>
-                          <div style={{ display: "flex", flexWrap: "nowrap", gap: 5, overflowX: "auto", marginBottom: 6, paddingBottom: 2 }}>
-                            {tags.map((tg) => (
-                              <button key={tg.id} onClick={() => setEditTag(tg.name)} style={{
-                                flexShrink: 0, borderRadius: R, padding: "4px 10px", fontSize: 11,
-                                border: `1px solid ${editTag === tg.name ? C.stamp : C.paperDeep}`,
-                                background: editTag === tg.name ? C.stamp : C.paperDeep, color: editTag === tg.name ? "#fff" : C.inkSoft,
-                              }}>{tg.name}</button>
-                            ))}
-                          </div>
-                          <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
-                            {members.map((m) => (
-                              <button key={m.id} onClick={() => setEditMemberId(m.id)} style={{ background: "none", display: "flex" }}>
-                                <div style={{ opacity: editMemberId === m.id ? 1 : 0.35 }}><Stamp member={m} size={24} /></div>
-                              </button>
-                            ))}
-                          </div>
-                          <div style={{ display: "flex", gap: 6 }}>
-                            <input value={editMemo} onChange={(ev) => setEditMemo(ev.target.value)} placeholder="メモ"
-                              className="sans" style={{ flex: 1, padding: "5px 8px", fontSize: 11, color: C.ink, ...FIELD }} />
-                            <button onClick={() => saveEditEntry(e)} style={{ background: C.stamp, borderRadius: R, padding: "0 10px", display: "flex", alignItems: "center" }} aria-label="保存"><CheckIcon size={14} color="#fff" /></button>
-                            <button onClick={() => setEditEntryId(null)} style={{ background: C.paperDeep, borderRadius: R, padding: "0 10px", display: "flex", alignItems: "center" }} aria-label="キャンセル"><XIcon size={14} color={C.inkSoft} /></button>
-                          </div>
-                        </div>
-                      ) : (
-                      <div key={e.id} style={{ position: "relative", overflow: "hidden", borderBottom: RULE }}>
-                        <div
-                          onClick={() => { removeEntry(e); setSwipeId(null); setSwipeX(0); }}
-                          style={{ position: "absolute", top: 0, right: 0, bottom: 0, width: 72, background: C.stamp, display: "flex", alignItems: "center", justifyContent: "center" }}
-                        >
-                          <TrashIcon size={16} color="#fff" />
-                        </div>
-                        <div
-                          onTouchStart={(ev) => onRowTouchStart(e.id, ev)}
-                          onTouchMove={(ev) => onRowTouchMove(e.id, ev)}
-                          onTouchEnd={() => onRowTouchEnd(e.id)}
-                          style={{
-                            display: "flex", alignItems: "center", gap: 8, padding: "7px 4px", background: C.paper,
-                            transform: `translateX(${swipeId === e.id ? swipeX : 0}px)`,
-                            transition: swipeId === e.id && swipeActive.current ? "none" : "transform .2s ease",
-                          }}
-                        >
-                        <Stamp member={memberOf(e.memberId)} size={24} />
-                        <div onClick={() => startEditEntry(e)} style={{ flex: 1, minWidth: 0 }}>
-                          <div className="sans" style={{ color: C.ink, fontSize: 12, fontWeight: 500, display: "flex", alignItems: "center", gap: 3 }}>
-                            {e.tag}
-                            {e.isRecurring && <RepeatIcon size={11} color={C.moss} />}
-                          </div>
-                          <div className="sans" style={{ color: e.memo ? C.inkSoft : C.inkSoft, fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontStyle: e.memo ? "normal" : "italic" }}>
-                            {e.memo || "メモなし"}
-                          </div>
-                        </div>
-                        <div className="num" style={{ color: C.ink, fontSize: 13, fontWeight: 700, minWidth: 76, textAlign: "right" }}>{fmtYen(e.amount)}</div>
-                        </div>
-                      </div>
-                      )
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {view === "add" && (
-          <div style={{ ...page, padding: "12px 16px", position: "relative" }}>
-            {justSaved && (
-              <div className="sans save-pop" style={{
-                position: "fixed", top: "50%", left: "50%", transform: "translate(-50%,-50%)",
-                zIndex: 50, background: C.stamp, color: "#fff", borderRadius: R,
-                padding: "16px 40px", display: "flex", alignItems: "center", justifyContent: "center",
-                fontSize: 26, fontWeight: 700, letterSpacing: 2, whiteSpace: "nowrap",
-              }}>Saved</div>
-            )}
-            {(members.length === 0 || tags.length === 0) ? (
-              <p className="sans" style={{ color: C.inkSoft, fontSize: 13 }}>
-                {members.length === 0 && "先に「メンバー」タブから記録する人を追加してください。"}
-                {members.length === 0 && tags.length === 0 && <br />}
-                {tags.length === 0 && "先に「タグ」タブからタグを追加してください。"}
-              </p>
-            ) : (
-              <React.Fragment>
-                {/* 電卓 */}
-                <div style={{ flex: "0 0 52%", minHeight: 0, display: "flex", flexDirection: "column" }}>
-                  <div className="sans" style={{ fontSize: 11, color: C.inkSoft, textAlign: "right", minHeight: 12, overflow: "hidden", whiteSpace: "nowrap", flexShrink: 0 }}>{exprPreview}</div>
-                  <div className="num" style={{ fontSize: 26, fontWeight: 700, color: C.ink, textAlign: "right", flexShrink: 0, borderBottom: RULE, paddingBottom: 2 }}>{fmtYen(liveTotal)}</div>
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gridTemplateRows: "repeat(4,1fr)", gap: 6, marginTop: 6, flex: 1, minHeight: 0 }}>
-                    {["7","8","9"].map((d) => <CalcBtn key={d} onClick={() => pressDigit(d)}>{d}</CalcBtn>)}
-                    <CalcBtn onClick={pressBackspace}><BackspaceIcon size={16} /></CalcBtn>
-                    {["4","5","6"].map((d) => <CalcBtn key={d} onClick={() => pressDigit(d)}>{d}</CalcBtn>)}
-                    <CalcBtn onClick={resetCalc} style={{ color: C.stamp }}>C</CalcBtn>
-                    {["1","2","3"].map((d) => <CalcBtn key={d} onClick={() => pressDigit(d)}>{d}</CalcBtn>)}
-                    <CalcBtn onClick={() => pressOp("+")} style={{ background: C.line, color: C.ink }}>+</CalcBtn>
-                    <CalcBtn onClick={() => pressDigit("0")}>0</CalcBtn>
-                    <CalcBtn onClick={() => pressDigit("00")}>00</CalcBtn>
-                    <CalcBtn onClick={pressEquals} style={{ background: C.stamp, color: "#fff" }}>=</CalcBtn>
-                    <CalcBtn onClick={() => pressOp("-")} style={{ background: C.line, color: C.ink }}>−</CalcBtn>
-                  </div>
-                </div>
-
-                <div style={{ flexShrink: 0, display: "flex", flexWrap: "nowrap", gap: 6, marginTop: 14, overflowX: "auto", paddingBottom: 2 }}>
-                  {visibleTags.map((t) => (
-                    <button key={t.id} onClick={() => setTag(t.name)} className="sans" style={{
-                      flexShrink: 0, borderRadius: R, padding: "5px 12px", fontSize: 11,
-                      border: `1px solid ${tag === t.name ? C.stamp : C.paperDeep}`,
-                      background: tag === t.name ? C.stamp : C.paperDeep, color: tag === t.name ? C.paper : C.inkSoft,
-                    }}>{t.name}</button>
-                  ))}
-                </div>
-
-                <input value={memo} onChange={(ev) => setMemo(ev.target.value)} placeholder="メモ(任意)"
-                  className="sans" style={{ flexShrink: 0, width: "100%", marginTop: 14, padding: "7px 10px", outline: "none", fontSize: 12, color: C.ink, ...FIELD }} />
-
-                <div style={{ flexShrink: 0, display: "flex", gap: 6, marginTop: 14, alignItems: "center" }}>
-                  <input type="date" value={date} onChange={(ev) => setDate(ev.target.value)}
-                    className="sans" style={{ flex: 1, padding: "7px 8px", outline: "none", fontSize: 12, color: C.ink, ...FIELD }} />
-                  <button onClick={() => setIsRecurring((v) => !v)} className="sans" style={{
-                    display: "flex", alignItems: "center", gap: 4, padding: "7px 10px", borderRadius: R, fontSize: 11,
-                    border: `1px solid ${isRecurring ? C.stamp : C.paperDeep}`, background: isRecurring ? C.stamp : C.paperDeep, color: isRecurring ? "#fff" : C.inkSoft,
-                  }}><RepeatIcon size={12} color={isRecurring ? "#fff" : C.inkSoft} />繰り返す</button>
-                </div>
-                {isRecurring && (
-                  <div style={{ flexShrink: 0, display: "flex", gap: 6, marginTop: 6 }}>
-                    {[["monthly", "毎月"], ["yearly", "毎年"]].map(([k, l]) => (
-                      <button key={k} onClick={() => setFreq(k)} className="sans" style={{
-                        flex: 1, padding: "6px 0", borderRadius: R, fontSize: 11,
-                        border: `1px solid ${freq === k ? C.stamp : C.paperDeep}`, background: freq === k ? C.stamp : C.paperDeep, color: freq === k ? "#fff" : C.inkSoft,
-                      }}>{l}</button>
-                    ))}
-                  </div>
-                )}
-
-                <div style={{ flexShrink: 0, display: "flex", gap: 8, marginTop: 14 }}>
-                  {visibleMembers.map((m) => (
-                    <button key={m.id} onClick={() => setMemberId(m.id)} style={{ background: "none", display: "flex", flexDirection: "column", alignItems: "center" }}>
-                      <div style={{ opacity: memberId === m.id ? 1 : 0.4 }}><Stamp member={m} size={28} /></div>
-                    </button>
-                  ))}
-                </div>
-
-                <div style={{ flex: 1, minHeight: 64, display: "flex", alignItems: "center" }}>
-                  <button onClick={addEntry} disabled={!liveTotal || liveTotal <= 0 || !tag} className="sans" style={{
-                  flexShrink: 0, width: "100%", padding: "13px",  background: C.stamp, color: "#fff",
-                  borderRadius: R, fontWeight: 700, fontSize: 14, opacity: (!liveTotal || liveTotal <= 0 || !tag) ? 0.5 : 1,
-                }}>記録する</button>
-                </div>
-              </React.Fragment>
-            )}
-          </div>
-        )}
-
-        {view === "tags" && (
-          <div style={{ ...page, padding: "14px 16px" }}>
-            <h2 className="serif" style={{ color: C.ink, fontSize: 15, margin: "0 0 4px" }}>タグ</h2>
-            <div style={{ ...scrollArea, display: "flex", flexDirection: "column", gap: 6 }}>
-              {displayTags.map((t, i) => (
-                <div key={t.id} className="sans" style={{
-                  display: "flex", alignItems: "center", gap: 8, padding: "6px 8px 7px 4px",
-                  borderBottom: RULE, background: dragId === t.id ? C.paperDeep : "transparent", color: C.ink, fontSize: 12,
-                  transform: dragId === t.id ? `translateY(${dragOffset}px) scale(1.02)` : "none",
-                  boxShadow: dragId === t.id ? "0 6px 14px rgba(0,0,0,0.15)" : "none",
-                  position: "relative", zIndex: dragId === t.id ? 2 : 1, transition: dragId === t.id ? "none" : "transform .15s ease",
-                }}>
-                  <button
-                    onTouchStart={(ev) => handleDragStart(t, i, ev.touches[0].clientY)}
-                    onTouchMove={(ev) => { ev.preventDefault(); handleDragMove(t, ev.touches[0].clientY); }}
-                    onTouchEnd={handleDragEnd}
-                    onMouseDown={(ev) => {
-                      handleDragStart(t, i, ev.clientY);
-                      const onMove = (mv) => handleDragMove(t, mv.clientY);
-                      const onUp = () => { handleDragEnd(); window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", onUp); };
-                      window.addEventListener("mousemove", onMove);
-                      window.addEventListener("mouseup", onUp);
-                    }}
-                    style={{ background: "none", padding: 6, display: "flex", touchAction: "none", cursor: "grab" }}
-                    aria-label="並び替え"
-                  >
-                    <GripIcon size={15} color={C.inkSoft} />
-                  </button>
-                  <span style={{ flex: 1 }}>{t.name}</span>
-                  <button onClick={() => removeTag(t)} style={{ background: "none", padding: 4, display: "flex" }} aria-label={`${t.name}を削除`}><XIcon size={13} /></button>
-                </div>
-              ))}
-              {tags.length === 0 && <p className="sans" style={{ color: C.inkSoft, fontSize: 12 }}>まだタグがありません。</p>}
-            </div>
-            <div style={{ flexShrink: 0, paddingTop: 10, borderTop: RULE, marginTop: 8 }}>
-              <div style={{ display: "flex", gap: 8 }}>
-                <input value={newTag} onChange={(ev) => setNewTag(ev.target.value)} onKeyDown={(ev) => ev.key === "Enter" && addTag()}
-                  placeholder="例)食費" className="sans" style={{ flex: 1, padding: "7px 10px", outline: "none", fontSize: 12, color: C.ink, ...FIELD }} />
-                <button onClick={addTag} disabled={!newTag.trim() || tags.some((x) => x.name === newTag.trim())} className="sans" style={{ padding: "0 16px", background: C.stamp, color: "#fff", borderRadius: R, fontSize: 12, fontWeight: 500, opacity: (!newTag.trim() || tags.some((x) => x.name === newTag.trim())) ? 0.5 : 1 }}>追加</button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {view === "members" && (
-          <div style={{ ...page, padding: "14px 16px" }}>
-            <h2 className="serif" style={{ color: C.ink, fontSize: 15, margin: "0 0 4px" }}>メンバー</h2>
-            <div style={{ ...scrollArea, display: "flex", flexDirection: "column", gap: 6 }}>
-              {visibleMembers.map((m) => (
-                <div key={m.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "7px 4px", borderBottom: RULE }}>
-                  <Stamp member={m} size={28} />
-                  <div className="sans" style={{ flex: 1, fontSize: 13, color: C.ink, fontWeight: 500 }}>{m.name}</div>
-                  <button onClick={() => removeMember(m)} style={{ background: "none", display: "flex" }} aria-label="削除"><XIcon size={14} /></button>
-                </div>
-              ))}
-              {visibleMembers.length === 0 && <p className="sans" style={{ color: C.inkSoft, fontSize: 12 }}>まだメンバーがいません。</p>}
-            </div>
-            <div style={{ flexShrink: 0, paddingTop: 10, borderTop: RULE, marginTop: 8 }}>
-              <div style={{ display: "flex", gap: 8 }}>
-                <input value={newName} onChange={(ev) => setNewName(ev.target.value)} onKeyDown={(ev) => ev.key === "Enter" && addMember()} placeholder="名前(例:たろう)"
-                  className="sans" style={{ flex: 1, padding: "7px 10px", outline: "none", fontSize: 12, color: C.ink, ...FIELD }} />
-                <button onClick={addMember} disabled={!newName.trim()} className="sans" style={{
-                  padding: "0 16px", background: C.stamp, color: "#fff", borderRadius: R, fontSize: 12, fontWeight: 500,
-                  opacity: !newName.trim() ? 0.5 : 1,
-                }}>追加</button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {pendingDeletes.length > 0 && (
-          <div style={{ flexShrink: 0, padding: "0 16px 6px", display: "flex", flexDirection: "column", gap: 6 }}>
-            {pendingDeletes.map((p) => (
-              <div key={p.key} className="sans" style={{
-                display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10,
-                background: C.stamp, color: "#fff", borderRadius: R, padding: "8px 12px", fontSize: 11,
-              }}>
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.label}</span>
-                <button onClick={() => undoDelete(p.key)} style={{ background: "none", color: C.stamp, fontWeight: 700, flexShrink: 0 }}>元に戻す</button>
-              </div>
-            ))}
-          </div>
-        )}
-
-        <div style={{ flexShrink: 0 }}>
-          <div style={{ display: "flex", borderTop: RULE, background: C.paper }}>
-            {[
-              { key: "add", label: "記録", Icon: PlusIcon },
-              { key: "home", label: "帳簿", Icon: BookIcon },
-              { key: "tags", label: "タグ", Icon: TagIcon },
-              { key: "members", label: "メンバー", Icon: UsersIcon },
-            ].map(({ key, label, Icon: I }) => (
-              <button key={key} onClick={() => setView(key)} style={{ flex: 1, background: "none", display: "flex", flexDirection: "column", alignItems: "center", gap: 2, padding: "8px 0" }}>
-                <I color={view === key ? C.stamp : C.inkSoft} size={20} />
-                <span className="sans" style={{ fontSize: 10, color: view === key ? C.stamp : C.inkSoft }}>{label}</span>
-              </button>
-            ))}
-          </div>
-          <div style={{ height: "calc(env(safe-area-inset-bottom, 0px) + 16px)", background: C.paper }} />
-        </div>
+function Calculator({ calc, onChange }) {
+  const digit = (d) => <CalcKey key={d} onClick={() => onChange(calcPressDigit(calc, d))}>{d}</CalcKey>;
+  const operator = (symbol, label) => (
+    <CalcKey background={THEME.line} onClick={() => onChange(calcPressOperator(calc, symbol))}>{label}</CalcKey>
+  );
+  return (
+    <div style={{ flex: "0 0 52%", minHeight: 0, display: "flex", flexDirection: "column" }}>
+      <div style={{ fontSize: 11, color: THEME.inkSoft, textAlign: "right", minHeight: 12, overflow: "hidden", whiteSpace: "nowrap" }}>{calcExpression(calc)}</div>
+      <div className="num" style={{ fontSize: 26, color: THEME.ink, textAlign: "right", borderBottom: RULE, paddingBottom: 2 }}>{fmtYen(calcTotal(calc))}</div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gridTemplateRows: "repeat(4,1fr)", gap: 6, marginTop: 6, flex: 1, minHeight: 0 }}>
+        {["7", "8", "9"].map(digit)}
+        <CalcKey onClick={() => onChange(calcBackspace(calc))}><Icon name="backspace" color={THEME.ink} /></CalcKey>
+        {["4", "5", "6"].map(digit)}
+        <CalcKey onClick={() => onChange(EMPTY_CALC)}>C</CalcKey>
+        {["1", "2", "3"].map(digit)}
+        {operator("+", "+")}
+        {["0", "00"].map(digit)}
+        <CalcKey background={THEME.accent} color={THEME.onAccent} onClick={() => onChange(calcEquals(calc))}>=</CalcKey>
+        {operator("-", "−")}
       </div>
     </div>
   );
 }
 
-function CalcBtn({ children, onClick, style }) {
+const FREQUENCIES = [["monthly", "毎月"], ["yearly", "毎年"]];
+
+// 画面を切り替えても入力中の内容が残るよう、状態は App 側で持つ
+const emptyDraft = () => ({ calc: EMPTY_CALC, tag: "", memo: "", date: todayISO(), memberId: null, isRecurring: false, frequency: "monthly" });
+
+function AddScreen({ members, tags, draft, setDraft, onSave }) {
+  const [saved, setSaved] = useState(false);
+  const patch = (changes) => setDraft((prev) => ({ ...prev, ...changes }));
+  // 選んでいた人・タグが削除されたら先頭に戻す
+  const memberId = members.some((m) => m.id === draft.memberId) ? draft.memberId : members[0]?.id;
+  const tag = tags.some((t) => t.name === draft.tag) ? draft.tag : tags[0]?.name;
+  const amount = Math.round(calcTotal(draft.calc));
+  const canSave = amount > 0 && memberId && tag;
+
+  useEffect(() => {
+    if (!saved) return;
+    const timer = setTimeout(() => setSaved(false), 1100);
+    return () => clearTimeout(timer);
+  }, [saved]);
+
+  const save = () => {
+    if (!canSave) return;
+    onSave({ amount, tag, memberId, memo: draft.memo.trim() }, draft);
+    patch({ calc: EMPTY_CALC, memo: "", isRecurring: false });
+    setSaved(true);
+  };
+
+  if (members.length === 0 || tags.length === 0) {
+    return (
+      <div style={{ ...PAGE, padding: "12px 16px", color: THEME.inkSoft, fontSize: 13 }}>
+        {members.length === 0 && <p>先に「メンバー」タブから記録する人を追加してください。</p>}
+        {tags.length === 0 && <p>先に「タグ」タブからタグを追加してください。</p>}
+      </div>
+    );
+  }
+
   return (
-    <button onClick={onClick} className="num" style={{
-      width: "100%", height: "100%", borderRadius: R, background: KEY_BG, color: C.ink, fontSize: 18, fontWeight: 700,
-      display: "flex", alignItems: "center", justifyContent: "center", ...style,
-    }}>{children}</button>
+    <div style={{ ...PAGE, padding: "12px 16px" }}>
+      {saved && (
+        <div className="save-pop" style={{
+          position: "fixed", top: "50%", left: "50%", transform: "translate(-50%,-50%)", zIndex: 50,
+          background: THEME.accent, color: THEME.onAccent, borderRadius: RADIUS, padding: "16px 40px",
+          fontSize: 26, fontWeight: 700, letterSpacing: 2, pointerEvents: "none",
+        }}>Saved</div>
+      )}
+      <Calculator calc={draft.calc} onChange={(calc) => patch({ calc })} />
+      <TagChips tags={tags} selected={tag} onSelect={(name) => patch({ tag: name })} padding="5px 12px" gap={6} style={{ marginTop: 14 }} />
+      <input value={draft.memo} onChange={(ev) => patch({ memo: ev.target.value })} placeholder="メモ(任意)"
+        style={{ flexShrink: 0, width: "100%", marginTop: 14, padding: "7px 10px", fontSize: 12, ...FIELD }} />
+
+      <div style={{ flexShrink: 0, display: "flex", gap: 6, marginTop: 14 }}>
+        <input type="date" value={draft.date} onChange={(ev) => patch({ date: ev.target.value })}
+          style={{ flex: 1, padding: "7px 8px", fontSize: 12, ...FIELD }} />
+        <button onClick={() => patch({ isRecurring: !draft.isRecurring })}
+          style={{ ...chipStyle(draft.isRecurring), display: "flex", alignItems: "center", gap: 4, padding: "7px 10px" }}>
+          <Icon name="repeat" size={12} color={draft.isRecurring ? THEME.onAccent : THEME.ink} />繰り返す
+        </button>
+      </div>
+      {draft.isRecurring && (
+        <div style={{ flexShrink: 0, display: "flex", gap: 6, marginTop: 6 }}>
+          {FREQUENCIES.map(([value, label]) => (
+            <button key={value} onClick={() => patch({ frequency: value })}
+              style={{ ...chipStyle(draft.frequency === value), flex: 1, padding: "6px 0" }}>{label}</button>
+          ))}
+        </div>
+      )}
+
+      <div style={{ marginTop: 14 }}>
+        <MemberPicker members={members} selectedId={memberId} onSelect={(id) => patch({ memberId: id })} />
+      </div>
+
+      <div style={{ flex: 1, minHeight: 64, display: "flex", alignItems: "center" }}>
+        <button onClick={save} disabled={!canSave} style={{
+          width: "100%", padding: 13, background: THEME.accent, color: THEME.onAccent,
+          borderRadius: RADIUS, fontWeight: 700, fontSize: 14, opacity: canSave ? 1 : 0.5,
+        }}>記録する</button>
+      </div>
+    </div>
+  );
+}
+
+/* ============ 7. 帳簿画面 ============ */
+function MonthHeader({ monthKey, onMonthChange, total, change }) {
+  const reload = () => { window.location.href = window.location.pathname + "?_=" + Date.now(); };
+  return (
+    <div style={{ padding: "4px 20px 12px", flexShrink: 0, borderBottom: RULE }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <IconButton icon="left" label="前の月" size={18} onClick={() => onMonthChange(shiftMonth(monthKey, -1))} />
+          <span className="num" style={{ color: THEME.ink, fontSize: 15 }}>{fmtMonthJp(monthKey)}</span>
+          <IconButton icon="right" label="次の月" size={18} onClick={() => onMonthChange(shiftMonth(monthKey, 1))} />
+        </div>
+        <IconButton icon="refresh" label="最新版に更新" size={15} padding={6} onClick={reload} />
+      </div>
+      <div style={{ marginTop: 8, fontSize: 11, color: THEME.inkSoft }}>合計</div>
+      <div style={{ display: "flex", alignItems: "baseline", gap: 10, color: THEME.ink }}>
+        <div className="num" style={{ fontSize: 32, lineHeight: 1.15 }}>{fmtYen(total)}</div>
+        {change !== null && <span className="num" style={{ fontSize: 11 }}>{trendMark(change)} {Math.abs(change)}% 先月比</span>}
+      </div>
+    </div>
+  );
+}
+
+// 誤タップ防止のため2回タップで切り替える。月が変わると確認状態は破棄(key で再生成)
+function PaidButton({ paid, onToggle }) {
+  const [confirming, setConfirming] = useState(false);
+  useEffect(() => {
+    if (!confirming) return;
+    const timer = setTimeout(() => setConfirming(false), 2500);
+    return () => clearTimeout(timer);
+  }, [confirming]);
+
+  const tap = () => {
+    if (confirming) onToggle();
+    setConfirming(!confirming);
+  };
+  const background = paid ? THEME.accent : confirming ? THEME.line : THEME.surface;
+  const color = paid ? THEME.onAccent : THEME.ink;
+  return (
+    <button onClick={tap} style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 3, padding: "4px 8px", borderRadius: RADIUS, fontSize: 11, background, color }}>
+      <Icon name="check" size={11} color={color} />
+      {confirming ? "もう一度タップ" : paid ? "支払い済み" : "未払い"}
+    </button>
+  );
+}
+
+function SplitBar({ split, members, monthKey, paid, onTogglePaid }) {
+  return (
+    <div style={{ flexShrink: 0, margin: "0 16px", padding: "8px 2px", borderBottom: RULE, fontSize: 12, color: THEME.ink, display: "flex", alignItems: "center", gap: 6 }}>
+      {split.even ? <span>今のところ割り勘の差はありません</span> : (
+        <React.Fragment>
+          <Stamp member={split.payer} members={members} size={20} />
+          <span style={{ flex: 1, textDecoration: paid ? "line-through" : "none", opacity: paid ? 0.5 : 1 }}>
+            {split.payer.name}が{split.receiver.name}に <span className="num">{fmtYen(split.amount)}</span> 払う
+          </span>
+          <PaidButton key={monthKey} paid={paid} onToggle={onTogglePaid} />
+        </React.Fragment>
+      )}
+    </div>
+  );
+}
+
+function TagTrend({ tags, current, previous }) {
+  const [selected, setSelected] = useState("");
+  const tagName = tags.some((t) => t.name === selected) ? selected : tags[0]?.name;
+  const trend = tagName && tagTrendOf(tagName, current, previous);
+  return (
+    <div style={{ flexShrink: 0, margin: "0 16px", padding: "8px 2px", borderBottom: RULE }}>
+      <TagChips tags={tags} selected={tagName} onSelect={setSelected} padding="3px 10px" />
+      {trend && (
+        <div style={{ display: "flex", justifyContent: "space-between", marginTop: 4, fontSize: 11, color: THEME.ink }}>
+          <span style={{ color: THEME.inkSoft }}>{tagName}・今月 {fmtYen(trend.cur)}</span>
+          <span className="num">
+            {trendMark(trend.diff)} {fmtYen(Math.abs(trend.diff))}
+            {trend.pct !== null && ` (${trend.pct > 0 ? "+" : ""}${trend.pct}%)`} 先月比
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// rows: [{ key, label, value, color }] (value の降順)
+function BarChart({ title, rows, labelWidth }) {
+  const max = rows[0]?.value || 1;
+  return (
+    <div style={{ flex: 1, minWidth: 0 }}>
+      <div style={{ fontSize: 11, color: THEME.inkSoft, marginBottom: 3 }}>{title}</div>
+      <div style={{ maxHeight: 86, overflowY: "auto" }}>
+        {rows.map((row) => (
+          <div key={row.key} style={{ display: "flex", alignItems: "center", gap: 4, marginBottom: 2, fontSize: 10, color: THEME.ink }}>
+            <span style={{ width: labelWidth, color: THEME.inkSoft, ...ELLIPSIS }}>{row.label}</span>
+            <div style={{ flex: 1, height: 4, borderRadius: 999, background: THEME.surface }}>
+              <div style={{ width: `${(row.value / max) * 100}%`, height: 4, borderRadius: 999, background: row.color }} />
+            </div>
+            <span className="num">{fmtYen(row.value)}</span>
+          </div>
+        ))}
+        {rows.length === 0 && <div style={{ fontSize: 11, color: THEME.inkSoft }}>記録なし</div>}
+      </div>
+    </div>
+  );
+}
+
+function EntryEditor({ entry, members, tags, onSave, onCancel }) {
+  const [form, setForm] = useState({
+    amount: String(entry.amount), tag: entry.tag, date: entry.date, memo: entry.memo || "", memberId: entry.memberId,
+  });
+  const patch = (changes) => setForm((prev) => ({ ...prev, ...changes }));
+  const save = () => {
+    const amount = Math.round(Number(form.amount)) || 0;
+    if (amount <= 0 || !form.tag || !form.memberId || !form.date) return;
+    onSave({ ...form, amount, memo: form.memo.trim() });
+  };
+  const actionStyle = (background) => ({ background, borderRadius: RADIUS, padding: "0 10px", display: "flex", alignItems: "center" });
+  return (
+    <div style={{ padding: 10, borderBottom: RULE, borderLeft: `3px solid ${THEME.accent}`, display: "flex", flexDirection: "column", gap: 6 }}>
+      <div style={{ display: "flex", gap: 6 }}>
+        <input type="number" inputMode="numeric" value={form.amount} onChange={(ev) => patch({ amount: ev.target.value })}
+          className="num" style={{ width: 90, padding: "5px 8px", fontSize: 13, ...FIELD }} />
+        <input type="date" value={form.date} onChange={(ev) => patch({ date: ev.target.value })}
+          style={{ flex: 1, padding: "5px 8px", fontSize: 11, ...FIELD }} />
+      </div>
+      <TagChips tags={tags} selected={form.tag} onSelect={(tag) => patch({ tag })} />
+      <MemberPicker members={members} selectedId={form.memberId} onSelect={(memberId) => patch({ memberId })} size={24} />
+      <div style={{ display: "flex", gap: 6 }}>
+        <input value={form.memo} onChange={(ev) => patch({ memo: ev.target.value })} placeholder="メモ"
+          style={{ flex: 1, minWidth: 0, padding: "5px 8px", fontSize: 11, ...FIELD }} />
+        <button onClick={save} aria-label="保存" style={actionStyle(THEME.accent)}><Icon name="check" size={14} color={THEME.onAccent} /></button>
+        <button onClick={onCancel} aria-label="キャンセル" style={actionStyle(THEME.surface)}><Icon name="close" size={14} /></button>
+      </div>
+    </div>
+  );
+}
+
+function EntryRow({ entry, member, members, swipe, onEdit, onDelete }) {
+  const offset = swipe.offsetOf(entry.id);
+  const transition = swipe.moving ? "none" : "all .2s ease";
+  return (
+    <div style={{ position: "relative", overflow: "hidden", borderBottom: RULE }}>
+      {/* 背景が透けるので、削除ボタンはスワイプした幅だけ出す */}
+      <button onClick={onDelete} aria-label="削除" style={{
+        position: "absolute", top: 0, right: 0, bottom: 0, width: -offset, padding: 0, overflow: "hidden", transition,
+        background: THEME.accent, display: "flex", alignItems: "center", justifyContent: "center",
+      }}>
+        <Icon name="trash" color={THEME.onAccent} />
+      </button>
+      <div {...swipe.handlers(entry.id)} style={{
+        display: "flex", alignItems: "center", gap: 8, padding: "7px 4px", color: THEME.ink,
+        transform: `translateX(${offset}px)`, transition, touchAction: "pan-y",
+      }}>
+        <Stamp member={member} members={members} size={24} />
+        <div onClick={onEdit} style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 12, display: "flex", alignItems: "center", gap: 3 }}>
+            {entry.tag}
+            {entry.isRecurring && <Icon name="repeat" size={11} color={THEME.accent} />}
+          </div>
+          <div style={{ color: THEME.inkSoft, fontSize: 11, fontStyle: entry.memo ? "normal" : "italic", ...ELLIPSIS }}>
+            {entry.memo || "メモなし"}
+          </div>
+        </div>
+        <div className="num" style={{ fontSize: 13, minWidth: 76, textAlign: "right" }}>{fmtYen(entry.amount)}</div>
+      </div>
+    </div>
+  );
+}
+
+function EntryList({ entries, members, tags, onSave, onDelete }) {
+  const [editingId, setEditingId] = useState(null);
+  const swipe = useSwipe();
+  return (
+    <div style={{ ...SCROLL, margin: "8px 16px" }}>
+      {entries.length === 0 && (
+        <div style={{ textAlign: "center", padding: "24px 0", color: THEME.inkSoft, fontSize: 12, border: `1px dashed ${THEME.line}`, borderRadius: RADIUS }}>
+          この月の記録はまだありません。
+        </div>
+      )}
+      {groupByDateDesc(entries).map(([date, list]) => (
+        <div key={date} style={{ marginBottom: 8 }}>
+          <div className="num" style={{ color: THEME.inkSoft, fontSize: 12, paddingBottom: 2 }}>{fmtDateJp(date)}</div>
+          {list.map((entry) => (editingId === entry.id ? (
+            <EntryEditor key={entry.id} entry={entry} members={members} tags={tags}
+              onSave={(changes) => { setEditingId(null); onSave(entry, changes); }}
+              onCancel={() => setEditingId(null)} />
+          ) : (
+            <EntryRow key={entry.id} entry={entry} members={members} swipe={swipe}
+              member={members.find((m) => m.id === entry.memberId)}
+              onEdit={() => setEditingId(entry.id)}
+              onDelete={() => { swipe.close(); onDelete(entry); }} />
+          )))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function LedgerScreen({ monthKey, onMonthChange, entries, previousEntries, members, tags, paid, onTogglePaid, onSaveEntry, onDeleteEntry }) {
+  const total = sumAmount(entries);
+  const split = splitBill(members, entries);
+  const tagRows = totalsBy(entries, "tag").map(([tag, value]) => ({ key: tag, label: tag, value, color: THEME.accent }));
+  const memberRows = totalsBy(entries, "memberId").flatMap(([id, value]) => {
+    const member = members.find((m) => m.id === id);
+    return member ? [{ key: id, label: member.name, value, color: memberColor(members, id) }] : [];
+  });
+  return (
+    <div style={PAGE}>
+      <MonthHeader monthKey={monthKey} onMonthChange={onMonthChange} total={total}
+        change={percentChange(total, sumAmount(previousEntries))} />
+      {split && <SplitBar split={split} members={members} monthKey={monthKey} paid={paid} onTogglePaid={onTogglePaid} />}
+      <TagTrend tags={tags} current={entries} previous={previousEntries} />
+      <div style={{ flexShrink: 0, display: "flex", gap: 10, margin: "8px 16px 0" }}>
+        <BarChart title="タグ別" rows={tagRows} labelWidth={36} />
+        <BarChart title="人別" rows={memberRows} labelWidth={30} />
+      </div>
+      <EntryList key={monthKey} entries={entries} members={members} tags={tags} onSave={onSaveEntry} onDelete={onDeleteEntry} />
+    </div>
+  );
+}
+
+/* ============ 8. タグ・メンバー画面 ============ */
+function TagsScreen({ tags, onAdd, onRemove, onReorder }) {
+  const [name, setName] = useState("");
+  const { ordered, startDrag, dragId, offset } = useDragReorder(tags, onReorder);
+  const trimmed = name.trim();
+  const invalid = !trimmed || tags.some((t) => t.name === trimmed);
+  return (
+    <ListScreen title="タグ" isEmpty={tags.length === 0} emptyText="まだタグがありません。"
+      form={<AddForm value={name} onChange={setName} placeholder="例)食費" disabled={invalid}
+        onSubmit={() => { onAdd(trimmed); setName(""); }} />}>
+      {ordered.map((t) => {
+        const dragging = dragId === t.id;
+        return (
+          <div key={t.id} style={{
+            display: "flex", alignItems: "center", gap: 8, padding: "6px 8px 7px 4px", borderBottom: RULE,
+            color: THEME.ink, fontSize: 12, position: "relative",
+            background: dragging ? THEME.surface : "transparent", zIndex: dragging ? 2 : 1,
+            transform: dragging ? `translateY(${offset}px) scale(1.02)` : "none",
+          }}>
+            <button onPointerDown={startDrag(t.id)} aria-label="並び替え" style={{ padding: 6, display: "flex", touchAction: "none", cursor: "grab" }}>
+              <Icon name="grip" size={15} />
+            </button>
+            <span style={{ flex: 1 }}>{t.name}</span>
+            <IconButton icon="close" label={`${t.name}を削除`} size={13} onClick={() => onRemove(t)} />
+          </div>
+        );
+      })}
+    </ListScreen>
+  );
+}
+
+function MembersScreen({ members, onAdd, onRemove }) {
+  const [name, setName] = useState("");
+  return (
+    <ListScreen title="メンバー" isEmpty={members.length === 0} emptyText="まだメンバーがいません。"
+      form={<AddForm value={name} onChange={setName} placeholder="名前(例:たろう)" disabled={!name.trim()}
+        onSubmit={() => { onAdd(name.trim()); setName(""); }} />}>
+      {members.map((m) => (
+        <div key={m.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "7px 4px", borderBottom: RULE }}>
+          <Stamp member={m} members={members} size={28} />
+          <div style={{ flex: 1, fontSize: 13, color: THEME.ink }}>{m.name}</div>
+          <IconButton icon="close" label={`${m.name}を削除`} size={14} onClick={() => onRemove(m)} />
+        </div>
+      ))}
+    </ListScreen>
+  );
+}
+
+/* ============ 9. 全体の組み立て ============ */
+const TABS = [
+  { key: "add", label: "記録", icon: "plus" },
+  { key: "ledger", label: "帳簿", icon: "book" },
+  { key: "tags", label: "タグ", icon: "tag" },
+  { key: "members", label: "メンバー", icon: "users" },
+];
+
+function UndoBar({ pending, onUndo }) {
+  if (pending.length === 0) return null;
+  return (
+    <div style={{ flexShrink: 0, padding: "0 16px 6px", display: "flex", flexDirection: "column", gap: 6 }}>
+      {pending.map((p) => (
+        <div key={p.key} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, background: THEME.ink, color: THEME.onAccent, borderRadius: RADIUS, padding: "8px 12px", fontSize: 11 }}>
+          <span style={ELLIPSIS}>{p.label}</span>
+          <button onClick={() => onUndo(p.key)} style={{ color: THEME.onAccent, fontWeight: 700, textDecoration: "underline", flexShrink: 0 }}>元に戻す</button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function TabBar({ view, onChange }) {
+  return (
+    <div style={{ flexShrink: 0, display: "flex", borderTop: RULE, paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 16px)" }}>
+      {TABS.map(({ key, label, icon }) => {
+        const color = view === key ? THEME.ink : THEME.inkSoft;
+        return (
+          <button key={key} onClick={() => onChange(key)} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 2, padding: "8px 0", color, fontSize: 10, fontWeight: view === key ? 700 : 500 }}>
+            <Icon name={icon} size={20} color={color} />
+            {label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function App() {
+  const data = useCloudData();
+  const online = useOnline();
+  const { pending, requestDelete, undo, visible } = useUndoableDelete();
+  const [view, setView] = useState("add");
+  const [monthKey, setMonthKey] = useState(monthKeyOf(todayISO()));
+  const [draft, setDraft] = useState(emptyDraft);
+  const { store, write } = data;
+
+  const members = visible("members", data.members);
+  const tags = visible("tags", data.tags);
+  const monthEntries = (key) => visible("entries", entriesOfMonth(data.entries, data.recurring, key));
+
+  const remove = (collection, row, label, id = row.id, hideAs = collection) =>
+    requestDelete(`${hideAs}:${row.id}`, `${label}を削除しました`,
+      () => write(store.remove(collection, id), "削除に失敗しました。"));
+
+  const actions = {
+    saveDraft: (fields, { date, isRecurring, frequency }) => write(
+      isRecurring
+        ? store.add("recurring", { ...fields, anchorDate: date, frequency })
+        : store.add("entries", { ...fields, date }),
+      "記録の保存に失敗しました。"),
+    saveEntry: (entry, { date, ...fields }) => {
+      if (!entry.isRecurring) return write(store.update("entries", entry.id, { ...fields, date }), "記録の更新に失敗しました。");
+      const rule = data.recurring.find((r) => r.id === entry.recurringId);
+      if (!rule) return;
+      write(store.update("recurring", rule.id, { ...fields, anchorDate: nextAnchorDate(rule, entry.date, date) }), "記録の更新に失敗しました。");
+    },
+    removeEntry: (entry) => {
+      const label = `${entry.tag}(${fmtYen(entry.amount)})`;
+      if (entry.isRecurring) remove("recurring", entry, label, entry.recurringId, "entries");
+      else remove("entries", entry, label);
+    },
+    togglePaid: () => write(store.setPaid(monthKey, !data.paidMonths[monthKey]), "支払い状況の更新に失敗しました。"),
+    addTag: (name) => {
+      const order = Math.max(-1, ...data.tags.map((t) => t.order ?? 0)) + 1;
+      write(store.add("tags", { name, order }), "タグの追加に失敗しました。");
+    },
+    reorderTags: (ordered) => write(store.reorderTags(ordered), "並び替えに失敗しました。"),
+    addMember: (name) => {
+      const color = THEME.members[data.members.length % THEME.members.length];
+      write(store.add("members", { name, color }), "メンバーの追加に失敗しました。");
+    },
+  };
+
+  if (data.loading) {
+    return (
+      <div style={{ background: THEME.background, height: "100%", display: "flex", alignItems: "center", justifyContent: "center" }}>
+        <p style={{ color: THEME.inkSoft }}>読み込み中…</p>
+      </div>
+    );
+  }
+
+  const screens = {
+    add: () => <AddScreen members={members} tags={tags} draft={draft} setDraft={setDraft} onSave={actions.saveDraft} />,
+    ledger: () => (
+      <LedgerScreen monthKey={monthKey} onMonthChange={setMonthKey}
+        entries={monthEntries(monthKey)} previousEntries={monthEntries(shiftMonth(monthKey, -1))}
+        members={members} tags={tags} paid={!!data.paidMonths[monthKey]} onTogglePaid={actions.togglePaid}
+        onSaveEntry={actions.saveEntry} onDeleteEntry={actions.removeEntry} />
+    ),
+    tags: () => <TagsScreen tags={tags} onAdd={actions.addTag} onReorder={actions.reorderTags} onRemove={(t) => remove("tags", t, t.name)} />,
+    members: () => <MembersScreen members={members} onAdd={actions.addMember} onRemove={(m) => remove("members", m, m.name)} />,
+  };
+
+  return (
+    <div style={{ background: THEME.background, height: "100%", display: "flex", justifyContent: "center" }}>
+      <div style={{ width: "100%", maxWidth: 448, height: "100%", display: "flex", flexDirection: "column" }}>
+        <div style={{ flexShrink: 0, height: "calc(env(safe-area-inset-top, 0px) + 12px)" }} />
+        {!online && (
+          <div style={{ flexShrink: 0, padding: "5px 16px", background: THEME.surface, color: THEME.ink, fontSize: 11, textAlign: "center" }}>
+            オフライン中・つながったら自動で同期されます
+          </div>
+        )}
+        {data.error && (
+          <div style={{ flexShrink: 0, padding: "6px 16px", background: THEME.onAccent, color: THEME.ink, fontSize: 11 }}>{data.error}</div>
+        )}
+        {screens[view]()}
+        <UndoBar pending={pending} onUndo={undo} />
+        <TabBar view={view} onChange={setView} />
+      </div>
+    </div>
   );
 }
 
