@@ -11,6 +11,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="家計帳" />
+<meta name="theme-color" content="#F9E9EF" />
 <title>家計帳</title>
 
 <script>
@@ -36,7 +37,10 @@
     --f-text: "Yu Gothic", "YuGothic", "游ゴシック体", "游ゴシック", sans-serif;
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--paper); }
+  /* 画面に余る帯が出ても浮かないよう、地の色はグラデーションの下端と同じにする */
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bottom); }
+  /* ホーム画面から開くと高さ100%が画面より短くなる端末があるので、画面全体を指定する */
+  @media (display-mode: standalone) { html, body { height: 100vh; } }
   input::placeholder { color: var(--ink-soft); opacity: 0.85; }
   body { font-family: var(--f-text); font-weight: 500; }
   #root { height: 100%; }
@@ -200,6 +204,7 @@ const themeVariables = ({ top, bottom, accent, onAccent, ink, members }) => {
     "color-scheme": dark ? "dark" : "light",
     "--background": `linear-gradient(165deg, ${top}, ${bottom} 80%)`,
     "--paper": paper,
+    "--bottom": bottom,
     "--surface": white(dark ? 0.14 : 0.56),
     "--key": white(dark ? 0.11 : 0.5),
     "--line": dark ? white(0.22) : "rgba(60,30,40,0.16)",
@@ -218,7 +223,9 @@ const themeVariables = ({ top, bottom, accent, onAccent, ink, members }) => {
 const THEME_STORAGE_KEY = "kakeibo-theme";
 const findTheme = (id) => THEMES.find((t) => t.id === id) || THEMES[0];
 const applyTheme = (id) => {
-  Object.entries(themeVariables(findTheme(id))).forEach(([key, value]) => document.documentElement.style.setProperty(key, value));
+  const theme = findTheme(id);
+  Object.entries(themeVariables(theme)).forEach(([key, value]) => document.documentElement.style.setProperty(key, value));
+  document.querySelector('meta[name="theme-color"]').setAttribute("content", theme.top);
 };
 const loadThemeId = () => {
   try { return findTheme(localStorage.getItem(THEME_STORAGE_KEY)).id; } catch { return THEMES[0].id; }
@@ -965,17 +972,24 @@ function UndoBar({ pending, onUndo }) {
 
 function TabBar({ view, onChange }) {
   return (
-    <div style={{ flexShrink: 0, display: "flex", borderTop: RULE, paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 16px)" }}>
-      {TABS.map(({ key, label, icon }) => {
-        const color = view === key ? COLOR.ink : COLOR.inkSoft;
-        return (
-          <button key={key} onClick={() => onChange(key)} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 2, padding: "8px 0", color, fontSize: 10, fontWeight: view === key ? 700 : 500 }}>
-            <Icon name={icon} size={20} color={color} />
-            {label}
-          </button>
-        );
-      })}
-    </div>
+    <nav style={{ flexShrink: 0, padding: "4px 12px calc(env(safe-area-inset-bottom, 0px) + 10px)" }}>
+      <div style={{ display: "flex", gap: 4, padding: 4, borderRadius: RADIUS, background: COLOR.surface, border: RULE }}>
+        {TABS.map(({ key, label, icon }) => {
+          const selected = view === key;
+          const color = selected ? COLOR.onAccent : COLOR.inkSoft;
+          return (
+            <button key={key} onClick={() => onChange(key)} aria-current={selected ? "page" : undefined} style={{
+              flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 2, padding: "7px 0",
+              borderRadius: RADIUS, background: selected ? COLOR.accent : "transparent",
+              color, fontSize: 10, fontWeight: selected ? 700 : 500,
+            }}>
+              <Icon name={icon} size={20} color={color} />
+              {label}
+            </button>
+          );
+        })}
+      </div>
+    </nav>
   );
 }
 
