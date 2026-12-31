@@ -37,11 +37,12 @@
     --f-text: "Yu Gothic", "YuGothic", "游ゴシック体", "游ゴシック", sans-serif;
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  /* 画面に余る帯が出ても浮かないよう、地の色はグラデーションの下端と同じにする */
-  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bottom); }
-  /* ホーム画面から開くと高さ100%が画面より短くなる端末があるので、画面全体を指定する */
-  @media (display-mode: standalone) { html, body { height: 100vh; } }
-  input::placeholder { color: var(--ink-soft); opacity: 0.85; }
+  /* iPhoneは上の時計まわりを「地の色(background-color)」で塗るので、グラデーションの上端に合わせる。
+     ホーム画面版は高さ100%が時計の分だけ短くなるため、その分を足して下まで届かせる */
+  html { height: calc(100% + env(safe-area-inset-top, 0px)); }
+  body { height: 100%; }
+  html, body { margin: 0; overflow: hidden; background-color: var(--top); }
+  html { background-image: var(--background); background-repeat: no-repeat; }
   body { font-family: var(--f-text); font-weight: 500; }
   #root { height: 100%; }
   .num { font-family: var(--f-num); font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -204,7 +205,7 @@ const themeVariables = ({ top, bottom, accent, onAccent, ink, members }) => {
     "color-scheme": dark ? "dark" : "light",
     "--background": `linear-gradient(165deg, ${top}, ${bottom} 80%)`,
     "--paper": paper,
-    "--bottom": bottom,
+    "--top": top,
     "--surface": white(dark ? 0.14 : 0.56),
     "--key": white(dark ? 0.11 : 0.5),
     "--line": dark ? white(0.22) : "rgba(60,30,40,0.16)",
