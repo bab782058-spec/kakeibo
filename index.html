@@ -203,7 +203,8 @@ const themeVariables = ({ top, bottom, accent, onAccent, ink, members }) => {
   const [first, second] = members;
   return {
     "color-scheme": dark ? "dark" : "light",
-    "--background": `linear-gradient(165deg, ${top}, ${bottom} 80%)`,
+    // 時計まわりの帯(単色)と段差が出ないよう、上の96pxは単色にして真下へグラデーションする
+    "--background": `linear-gradient(180deg, ${top} 96px, ${bottom} 80%)`,
     "--paper": paper,
     "--top": top,
     "--surface": white(dark ? 0.14 : 0.56),
