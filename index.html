@@ -269,11 +269,15 @@ const COLOR = {
 const RADIUS = 10;
 const RULE = `1px solid ${COLOR.line}`;
 const FIELD = { background: COLOR.surface, border: "none", borderRadius: RADIUS, outline: "none", color: COLOR.ink };
+const PAD = 20; // 左右の余白(画面幅の約5%)。全画面で左端を揃える
+const SECTION_GAP = 18; // かたまり同士は離し、見出しと中身は近づける
+const TITLE = { color: COLOR.ink, fontSize: 15, fontWeight: 700, margin: "0 0 4px" };
+const LABEL = { color: COLOR.inkSoft, fontSize: 12, fontWeight: 700, marginBottom: 4 };
 const PAGE = { flex: 1, minHeight: 0, display: "flex", flexDirection: "column" };
 const SCROLL = { flex: 1, minHeight: 0, overflowY: "auto" };
 const ELLIPSIS = { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
 const chipStyle = (selected) => ({
-  flexShrink: 0, borderRadius: RADIUS, fontSize: 11,
+  flexShrink: 0, borderRadius: RADIUS, fontSize: 12,
   background: selected ? COLOR.accent : COLOR.surface,
   color: selected ? COLOR.onAccent : COLOR.ink,
 });
@@ -338,7 +342,10 @@ function MemberPicker({ members, selectedId, onSelect, size = 28 }) {
   return (
     <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
       {members.map((m) => (
-        <button key={m.id} onClick={() => onSelect(m.id)} style={{ padding: 0, opacity: selectedId === m.id ? 1 : 0.4 }}>
+        <button key={m.id} onClick={() => onSelect(m.id)} style={{
+          padding: 2, borderRadius: 999, opacity: selectedId === m.id ? 1 : 0.4,
+          border: `2px solid ${selectedId === m.id ? COLOR.ink : "transparent"}`,
+        }}>
           <Stamp member={m} members={members} size={size} />
         </button>
       ))}
@@ -349,7 +356,7 @@ function MemberPicker({ members, selectedId, onSelect, size = 28 }) {
 function AddForm({ value, onChange, onSubmit, placeholder, disabled }) {
   return (
     <form onSubmit={(ev) => { ev.preventDefault(); if (!disabled) onSubmit(); }}
-      style={{ display: "flex", gap: 8, flexShrink: 0, paddingTop: 10, borderTop: RULE, marginTop: 8 }}>
+      style={{ display: "flex", gap: 8, flexShrink: 0, marginTop: 12 }}>
       <input value={value} onChange={(ev) => onChange(ev.target.value)} placeholder={placeholder}
         style={{ flex: 1, minWidth: 0, padding: "7px 10px", fontSize: 12, ...FIELD }} />
       <button type="submit" disabled={disabled} style={{
@@ -362,8 +369,8 @@ function AddForm({ value, onChange, onSubmit, placeholder, disabled }) {
 
 function ListScreen({ title, isEmpty, emptyText, children, form }) {
   return (
-    <div style={{ ...PAGE, padding: "14px 16px" }}>
-      <h2 style={{ color: COLOR.ink, fontSize: 15, margin: "0 0 4px" }}>{title}</h2>
+    <div style={{ ...PAGE, padding: `14px ${PAD}px` }}>
+      <h2 style={TITLE}>{title}</h2>
       <div style={{ ...SCROLL, display: "flex", flexDirection: "column", gap: 6 }}>
         {children}
         {isEmpty && <p style={{ color: COLOR.inkSoft, fontSize: 12 }}>{emptyText}</p>}
@@ -543,8 +550,8 @@ function Calculator({ calc, onChange }) {
   );
   return (
     <div style={{ flex: "0 0 52%", minHeight: 0, display: "flex", flexDirection: "column" }}>
-      <div style={{ fontSize: 11, color: COLOR.inkSoft, textAlign: "right", minHeight: 12, overflow: "hidden", whiteSpace: "nowrap" }}>{calcExpression(calc)}</div>
-      <div className="num" style={{ fontSize: 26, color: COLOR.ink, textAlign: "right", borderBottom: RULE, paddingBottom: 2 }}>{fmtYen(calcTotal(calc))}</div>
+      <div style={{ fontSize: 12, color: COLOR.inkSoft, textAlign: "right", minHeight: 14, overflow: "hidden", whiteSpace: "nowrap" }}>{calcExpression(calc)}</div>
+      <div className="num" style={{ fontSize: 26, color: COLOR.ink, textAlign: "right", paddingBottom: 2 }}>{fmtYen(calcTotal(calc))}</div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gridTemplateRows: "repeat(4,1fr)", gap: 6, marginTop: 6, flex: 1, minHeight: 0 }}>
         {["7", "8", "9"].map(digit)}
         <CalcKey onClick={() => onChange(calcBackspace(calc))}><Icon name="backspace" color={COLOR.ink} /></CalcKey>
@@ -589,7 +596,7 @@ function AddScreen({ members, tags, draft, setDraft, onSave }) {
 
   if (members.length === 0 || tags.length === 0) {
     return (
-      <div style={{ ...PAGE, padding: "12px 16px", color: COLOR.inkSoft, fontSize: 13 }}>
+      <div style={{ ...PAGE, padding: `12px ${PAD}px`, color: COLOR.inkSoft, fontSize: 13 }}>
         {members.length === 0 && <p>先に「設定」タブから記録する人を追加してください。</p>}
         {tags.length === 0 && <p>先に「タグ」タブからタグを追加してください。</p>}
       </div>
@@ -597,7 +604,7 @@ function AddScreen({ members, tags, draft, setDraft, onSave }) {
   }
 
   return (
-    <div style={{ ...PAGE, padding: "12px 16px" }}>
+    <div style={{ ...PAGE, padding: `12px ${PAD}px` }}>
       {saved && (
         <div className="save-pop" style={{
           position: "fixed", top: "50%", left: "50%", transform: "translate(-50%,-50%)", zIndex: 50,
@@ -645,19 +652,19 @@ function AddScreen({ members, tags, draft, setDraft, onSave }) {
 function MonthHeader({ monthKey, onMonthChange, total, change }) {
   const reload = () => { window.location.href = window.location.pathname + "?_=" + Date.now(); };
   return (
-    <div style={{ padding: "4px 20px 12px", flexShrink: 0, borderBottom: RULE }}>
+    <div style={{ padding: `4px ${PAD}px 0`, flexShrink: 0 }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, marginLeft: -4 }}>
           <IconButton icon="left" label="前の月" size={18} onClick={() => onMonthChange(shiftMonth(monthKey, -1))} />
           <span className="num" style={{ color: COLOR.ink, fontSize: 15 }}>{fmtMonthJp(monthKey)}</span>
           <IconButton icon="right" label="次の月" size={18} onClick={() => onMonthChange(shiftMonth(monthKey, 1))} />
         </div>
         <IconButton icon="refresh" label="最新版に更新" size={15} padding={6} onClick={reload} />
       </div>
-      <div style={{ marginTop: 8, fontSize: 11, color: COLOR.inkSoft }}>合計</div>
+      <div style={{ ...LABEL, marginTop: 8, marginBottom: 0 }}>合計</div>
       <div style={{ display: "flex", alignItems: "baseline", gap: 10, color: COLOR.ink }}>
         <div className="num" style={{ fontSize: 32, lineHeight: 1.15 }}>{fmtYen(total)}</div>
-        {change !== null && <span className="num" style={{ fontSize: 11 }}>{trendMark(change)} {Math.abs(change)}% 先月比</span>}
+        {change !== null && <span className="num" style={{ fontSize: 12 }}>{trendMark(change)} {Math.abs(change)}% 先月比</span>}
       </div>
     </div>
   );
@@ -679,7 +686,7 @@ function PaidButton({ paid, onToggle }) {
   const background = paid ? COLOR.accent : confirming ? COLOR.line : COLOR.surface;
   const color = paid ? COLOR.onAccent : COLOR.ink;
   return (
-    <button onClick={tap} style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 3, padding: "4px 8px", borderRadius: RADIUS, fontSize: 11, background, color }}>
+    <button onClick={tap} style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 3, padding: "4px 8px", borderRadius: RADIUS, fontSize: 12, background, color }}>
       <Icon name="check" size={11} color={color} />
       {confirming ? "もう一度タップ" : paid ? "支払い済み" : "未払い"}
     </button>
@@ -688,7 +695,7 @@ function PaidButton({ paid, onToggle }) {
 
 function SplitBar({ split, members, monthKey, paid, onTogglePaid }) {
   return (
-    <div style={{ flexShrink: 0, margin: "0 16px", padding: "8px 2px", borderBottom: RULE, fontSize: 12, color: COLOR.ink, display: "flex", alignItems: "center", gap: 6 }}>
+    <div style={{ padding: "8px 10px", borderRadius: RADIUS, background: COLOR.surface, fontSize: 13, color: COLOR.ink, display: "flex", alignItems: "center", gap: 6 }}>
       {split.even ? <span>今のところ割り勘の差はありません</span> : (
         <React.Fragment>
           <Stamp member={split.payer} members={members} size={20} />
@@ -707,10 +714,11 @@ function TagTrend({ tags, current, previous }) {
   const tagName = tags.some((t) => t.name === selected) ? selected : tags[0]?.name;
   const trend = tagName && tagTrendOf(tagName, current, previous);
   return (
-    <div style={{ flexShrink: 0, margin: "0 16px", padding: "8px 2px", borderBottom: RULE }}>
+    <section>
+      <div style={LABEL}>タグの推移</div>
       <TagChips tags={tags} selected={tagName} onSelect={setSelected} padding="3px 10px" />
       {trend && (
-        <div style={{ display: "flex", justifyContent: "space-between", marginTop: 4, fontSize: 11, color: COLOR.ink }}>
+        <div style={{ display: "flex", justifyContent: "space-between", marginTop: 4, fontSize: 12, color: COLOR.ink }}>
           <span style={{ color: COLOR.inkSoft }}>{tagName}・今月 {fmtYen(trend.cur)}</span>
           <span className="num">
             {trendMark(trend.diff)} {fmtYen(Math.abs(trend.diff))}
@@ -718,29 +726,27 @@ function TagTrend({ tags, current, previous }) {
           </span>
         </div>
       )}
-    </div>
+    </section>
   );
 }
 
 // rows: [{ key, label, value, color }] (value の降順)
-function BarChart({ title, rows, labelWidth }) {
+function BarChart({ title, rows }) {
   const max = rows[0]?.value || 1;
   return (
-    <div style={{ flex: 1, minWidth: 0 }}>
-      <div style={{ fontSize: 11, color: COLOR.inkSoft, marginBottom: 3 }}>{title}</div>
-      <div style={{ maxHeight: 86, overflowY: "auto" }}>
-        {rows.map((row) => (
-          <div key={row.key} style={{ display: "flex", alignItems: "center", gap: 4, marginBottom: 2, fontSize: 10, color: COLOR.ink }}>
-            <span style={{ width: labelWidth, color: COLOR.inkSoft, ...ELLIPSIS }}>{row.label}</span>
-            <div style={{ flex: 1, height: 4, borderRadius: 999, background: COLOR.surface }}>
-              <div style={{ width: `${(row.value / max) * 100}%`, height: 4, borderRadius: 999, background: row.color }} />
-            </div>
-            <span className="num">{fmtYen(row.value)}</span>
+    <section>
+      <div style={LABEL}>{title}</div>
+      {rows.map((row) => (
+        <div key={row.key} style={{ display: "flex", alignItems: "center", gap: 8, height: 20, fontSize: 12, color: COLOR.ink }}>
+          <span style={{ width: 64, ...ELLIPSIS }}>{row.label}</span>
+          <div style={{ flex: 1 }}>
+            <div style={{ width: `${(row.value / max) * 100}%`, height: 10, borderRadius: 3, background: row.color }} />
           </div>
-        ))}
-        {rows.length === 0 && <div style={{ fontSize: 11, color: COLOR.inkSoft }}>記録なし</div>}
-      </div>
-    </div>
+          <span className="num" style={{ width: 64, textAlign: "right" }}>{fmtYen(row.value)}</span>
+        </div>
+      ))}
+      {rows.length === 0 && <div style={{ fontSize: 12, color: COLOR.inkSoft }}>記録なし</div>}
+    </section>
   );
 }
 
@@ -788,20 +794,18 @@ function EntryRow({ entry, member, members, swipe, onEdit, onDelete }) {
         <Icon name="trash" color={COLOR.onAccent} />
       </button>
       <div {...swipe.handlers(entry.id)} style={{
-        display: "flex", alignItems: "center", gap: 8, padding: "7px 4px", color: COLOR.ink,
+        display: "flex", alignItems: "center", gap: 8, padding: "7px 0", color: COLOR.ink,
         transform: `translateX(${offset}px)`, transition, touchAction: "pan-y",
       }}>
         <Stamp member={member} members={members} size={24} />
-        <div onClick={onEdit} style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: 12, display: "flex", alignItems: "center", gap: 3 }}>
+        <div onClick={onEdit} style={{ flex: 1, minWidth: 0, minHeight: 34, display: "flex", flexDirection: "column", justifyContent: "center" }}>
+          <div style={{ fontSize: 13, display: "flex", alignItems: "center", gap: 3 }}>
             {entry.tag}
             {entry.isRecurring && <Icon name="repeat" size={11} color={COLOR.accent} />}
           </div>
-          <div style={{ color: COLOR.inkSoft, fontSize: 11, fontStyle: entry.memo ? "normal" : "italic", ...ELLIPSIS }}>
-            {entry.memo || "メモなし"}
-          </div>
+          {entry.memo && <div style={{ color: COLOR.inkSoft, fontSize: 12, ...ELLIPSIS }}>{entry.memo}</div>}
         </div>
-        <div className="num" style={{ fontSize: 13, minWidth: 76, textAlign: "right" }}>{fmtYen(entry.amount)}</div>
+        <div className="num" style={{ fontSize: 14, minWidth: 76, textAlign: "right" }}>{fmtYen(entry.amount)}</div>
       </div>
     </div>
   );
@@ -811,15 +815,15 @@ function EntryList({ entries, members, tags, onSave, onDelete }) {
   const [editingId, setEditingId] = useState(null);
   const swipe = useSwipe();
   return (
-    <div style={{ ...SCROLL, margin: "8px 16px" }}>
+    <div>
       {entries.length === 0 && (
         <div style={{ textAlign: "center", padding: "24px 0", color: COLOR.inkSoft, fontSize: 12, border: `1px dashed ${COLOR.line}`, borderRadius: RADIUS }}>
           この月の記録はまだありません。
         </div>
       )}
       {groupByDateDesc(entries).map(([date, list]) => (
-        <div key={date} style={{ marginBottom: 8 }}>
-          <div className="num" style={{ color: COLOR.inkSoft, fontSize: 12, paddingBottom: 2 }}>{fmtDateJp(date)}</div>
+        <div key={date} style={{ marginBottom: SECTION_GAP }}>
+          <div className="num" style={{ ...LABEL, marginBottom: 0 }}>{fmtDateJp(date)}</div>
           {list.map((entry) => (editingId === entry.id ? (
             <EntryEditor key={entry.id} entry={entry} members={members} tags={tags}
               onSave={(changes) => { setEditingId(null); onSave(entry, changes); }}
@@ -848,13 +852,13 @@ function LedgerScreen({ monthKey, onMonthChange, entries, previousEntries, membe
     <div style={PAGE}>
       <MonthHeader monthKey={monthKey} onMonthChange={onMonthChange} total={total}
         change={percentChange(total, sumAmount(previousEntries))} />
-      {split && <SplitBar split={split} members={members} monthKey={monthKey} paid={paid} onTogglePaid={onTogglePaid} />}
-      <TagTrend tags={tags} current={entries} previous={previousEntries} />
-      <div style={{ flexShrink: 0, display: "flex", gap: 10, margin: "8px 16px 0" }}>
-        <BarChart title="タグ別" rows={tagRows} labelWidth={36} />
-        <BarChart title="人別" rows={memberRows} labelWidth={30} />
+      <div style={{ ...SCROLL, padding: `12px ${PAD}px 8px`, display: "flex", flexDirection: "column", gap: SECTION_GAP }}>
+        {split && <SplitBar split={split} members={members} monthKey={monthKey} paid={paid} onTogglePaid={onTogglePaid} />}
+        <BarChart title="タグ別" rows={tagRows} />
+        <BarChart title="人別" rows={memberRows} />
+        <TagTrend tags={tags} current={entries} previous={previousEntries} />
+        <EntryList key={monthKey} entries={entries} members={members} tags={tags} onSave={onSaveEntry} onDelete={onDeleteEntry} />
       </div>
-      <EntryList key={monthKey} entries={entries} members={members} tags={tags} onSave={onSaveEntry} onDelete={onDeleteEntry} />
     </div>
   );
 }
@@ -873,12 +877,12 @@ function TagsScreen({ tags, onAdd, onRemove, onReorder }) {
         const dragging = dragId === t.id;
         return (
           <div key={t.id} style={{
-            display: "flex", alignItems: "center", gap: 8, padding: "6px 8px 7px 4px", borderBottom: RULE,
-            color: COLOR.ink, fontSize: 12, position: "relative",
+            display: "flex", alignItems: "center", gap: 8, padding: "6px 0 7px", borderBottom: RULE,
+            color: COLOR.ink, fontSize: 13, position: "relative",
             background: dragging ? COLOR.surface : "transparent", zIndex: dragging ? 2 : 1,
             transform: dragging ? `translateY(${offset}px) scale(1.02)` : "none",
           }}>
-            <button onPointerDown={startDrag(t.id)} aria-label="並び替え" style={{ padding: 6, display: "flex", touchAction: "none", cursor: "grab" }}>
+            <button onPointerDown={startDrag(t.id)} aria-label="並び替え" style={{ padding: "6px 6px 6px 0", display: "flex", touchAction: "none", cursor: "grab" }}>
               <Icon name="grip" size={15} />
             </button>
             <span style={{ flex: 1 }}>{t.name}</span>
@@ -892,8 +896,8 @@ function TagsScreen({ tags, onAdd, onRemove, onReorder }) {
 
 function Section({ title, children }) {
   return (
-    <section style={{ marginBottom: 22 }}>
-      <h2 style={{ color: COLOR.ink, fontSize: 15, margin: "0 0 6px" }}>{title}</h2>
+    <section style={{ marginBottom: SECTION_GAP }}>
+      <h2 style={TITLE}>{title}</h2>
       {children}
     </section>
   );
@@ -904,7 +908,7 @@ function MemberSettings({ members, onAdd, onRemove }) {
   return (
     <Section title="メンバー">
       {members.map((m) => (
-        <div key={m.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "7px 4px", borderTop: RULE }}>
+        <div key={m.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "7px 0", borderBottom: RULE }}>
           <Stamp member={m} members={members} size={28} />
           <div style={{ flex: 1, fontSize: 13, color: COLOR.ink }}>{m.name}</div>
           <IconButton icon="close" label={`${m.name}を削除`} size={14} onClick={() => onRemove(m)} />
@@ -920,7 +924,7 @@ function MemberSettings({ members, onAdd, onRemove }) {
 function ThemeCard({ theme, selected, onSelect }) {
   return (
     <button onClick={() => onSelect(theme.id)} aria-pressed={selected} style={{
-      padding: 0, borderRadius: RADIUS, overflow: "hidden", color: theme.ink, fontSize: 11,
+      padding: 0, borderRadius: RADIUS, overflow: "hidden", color: theme.ink, fontSize: 12,
       background: `linear-gradient(165deg, ${theme.top}, ${theme.bottom})`,
       boxShadow: selected ? `0 0 0 2px ${COLOR.paper}, 0 0 0 4px ${COLOR.ink}` : `0 0 0 1px ${COLOR.line}`,
     }}>
@@ -936,10 +940,10 @@ function ThemeCard({ theme, selected, onSelect }) {
 
 function SettingsScreen({ members, onAddMember, onRemoveMember, themeId, onSelectTheme }) {
   return (
-    <div style={{ ...SCROLL, padding: "14px 16px" }}>
+    <div style={{ ...SCROLL, padding: `14px ${PAD}px` }}>
       <MemberSettings members={members} onAdd={onAddMember} onRemove={onRemoveMember} />
       <Section title="配色">
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10, padding: 4 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10, padding: "4px 0" }}>
           {THEMES.map((theme) => (
             <ThemeCard key={theme.id} theme={theme} selected={theme.id === themeId} onSelect={onSelectTheme} />
           ))}
@@ -960,7 +964,7 @@ const TABS = [
 function UndoBar({ pending, onUndo }) {
   if (pending.length === 0) return null;
   return (
-    <div style={{ flexShrink: 0, padding: "0 16px 6px", display: "flex", flexDirection: "column", gap: 6 }}>
+    <div style={{ flexShrink: 0, padding: `0 ${PAD}px 6px`, display: "flex", flexDirection: "column", gap: 6 }}>
       {pending.map((p) => (
         <div key={p.key} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, background: COLOR.ink, color: COLOR.paper, borderRadius: RADIUS, padding: "8px 12px", fontSize: 11 }}>
           <span style={ELLIPSIS}>{p.label}</span>
@@ -973,8 +977,8 @@ function UndoBar({ pending, onUndo }) {
 
 function TabBar({ view, onChange }) {
   return (
-    <nav style={{ flexShrink: 0, padding: "4px 12px calc(env(safe-area-inset-bottom, 0px) + 10px)" }}>
-      <div style={{ display: "flex", gap: 4, padding: 4, borderRadius: RADIUS, background: COLOR.surface, border: RULE }}>
+    <nav style={{ flexShrink: 0, padding: `4px ${PAD}px calc(env(safe-area-inset-bottom, 0px) + 10px)` }}>
+      <div style={{ display: "flex", gap: 4, padding: 4, borderRadius: RADIUS, background: COLOR.surface }}>
         {TABS.map(({ key, label, icon }) => {
           const selected = view === key;
           const color = selected ? COLOR.onAccent : COLOR.inkSoft;
@@ -982,7 +986,7 @@ function TabBar({ view, onChange }) {
             <button key={key} onClick={() => onChange(key)} aria-current={selected ? "page" : undefined} style={{
               flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 2, padding: "7px 0",
               borderRadius: RADIUS, background: selected ? COLOR.accent : "transparent",
-              color, fontSize: 10, fontWeight: selected ? 700 : 500,
+              color, fontSize: 11, fontWeight: selected ? 700 : 500,
             }}>
               <Icon name={icon} size={20} color={color} />
               {label}
