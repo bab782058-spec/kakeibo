@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
 <meta http-equiv="Pragma" content="no-cache" />
 <meta http-equiv="Expires" content="0" />
@@ -47,8 +47,13 @@
   .num { font-family: var(--f-num); font-weight: 700; font-variant-numeric: tabular-nums; }
   input, button { font-family: inherit; font-weight: inherit; }
   button { cursor: pointer; border: none; background: none; }
-  @keyframes fadeInOut { 0% { opacity: 0; } 18%, 75% { opacity: 1; } 100% { opacity: 0; } }
-  .save-pop { animation: fadeInOut 1.1s ease forwards; }
+  /* 見た目の大きさを変えずに、当たり判定だけ44px以上にする */
+  .hit { position: relative; }
+  .hit::after { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+  input::placeholder { color: var(--ink-soft); opacity: 1; }
+  @keyframes toast { 0% { opacity: 0; transform: translateY(6px); } 10%, 85% { opacity: 1; transform: none; } 100% { opacity: 0; } }
+  .toast { animation: toast 2s ease forwards; }
 </style>
 </head>
 <body>
@@ -112,6 +117,7 @@ const occurrenceIn = (rule, monthKey) => {
   const [year, month] = monthKey.split("-").map(Number);
   const [anchorYear, anchorMonth, anchorDay] = rule.anchorDate.split("-").map(Number);
   const started = monthKey >= monthKeyOf(rule.anchorDate);
+  if (rule.endMonth && monthKey > rule.endMonth) return null; // endMonth はその月まで含む
   const due = rule.frequency === "yearly" ? month === anchorMonth && year >= anchorYear : started;
   if (!due) return null;
   const day = Math.min(anchorDay, daysInMonth(year, month));
@@ -130,6 +136,27 @@ const nextAnchorDate = (rule, shownDate, editedDate) => {
   if (editedDate === shownDate) return rule.anchorDate;
   if (rule.frequency === "yearly") return rule.anchorDate.slice(0, 4) + editedDate.slice(4);
   return monthKeyOf(rule.anchorDate) + editedDate.slice(7);
+};
+
+// 指定月以降の繰り返しを差し替える(replacement が null なら、その月以降を削除)。過去の月は変えない
+// 分割した記録は seriesId でつながるので、後の月に入れた変更もまとめて上書きする
+const planRecurringChange = (rules, ruleId, monthKey, replacement) => {
+  const seriesOf = (rule) => rule.seriesId || rule.id;
+  const target = rules.find((rule) => rule.id === ruleId);
+  if (!target) return null;
+  const series = rules.filter((rule) => seriesOf(rule) === seriesOf(target));
+  const startsBefore = (rule) => monthKeyOf(rule.anchorDate) < monthKey;
+  const lastMonth = shiftMonth(monthKey, -1);
+  // すでに削除して終了月がある場合、差し替え後もその月で終わる
+  const latest = [...series].sort((a, b) => b.anchorDate.localeCompare(a.anchorDate))[0];
+  return {
+    closeIds: series.filter((r) => startsBefore(r) && (!r.endMonth || r.endMonth > lastMonth)).map((r) => r.id),
+    endMonth: lastMonth,
+    removeIds: series.filter((r) => !startsBefore(r)).map((r) => r.id),
+    add: replacement && {
+      ...replacement, seriesId: seriesOf(target), ...(latest.endMonth && { endMonth: latest.endMonth }),
+    },
+  };
 };
 
 /* ---- 集計 ---- */
@@ -152,13 +179,13 @@ const tagTrendOf = (tagName, current, previous) => {
   const prev = sumAmount(previous.filter((e) => e.tag === tagName));
   return { cur, diff: cur - prev, pct: percentChange(cur, prev) ?? (cur > 0 ? null : 0) };
 };
-// 割り勘: (全体 − 少ない人の支出) ÷ 2。2人のときだけ計算する
+// 割り勘: 全額を折半する。少なく払った人が、差額の半分を渡す。2人のときだけ計算する
 const splitBill = (members, entries) => {
   if (members.length !== 2) return null;
   const [low, high] = members
     .map((member) => ({ member, sum: sumAmount(entries.filter((e) => e.memberId === member.id)) }))
     .sort((a, b) => a.sum - b.sum);
-  const amount = high.sum / 2; // (全体 − low) ÷ 2 と同じ
+  const amount = (high.sum - low.sum) / 2;
   return amount > 0 ? { payer: low.member, receiver: high.member, amount } : { even: true };
 };
 </script>
@@ -193,30 +220,63 @@ const luminance = (hex) => {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 };
 
+const contrast = (a, b) => {
+  const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (high + 0.05) / (low + 0.05);
+};
+
+/* ---- 読みやすさの自動調整(WCAG AA)。足りないテーマだけを、足りる分だけ動かす ---- */
+const MIN_CONTRAST = 4.5;
+const DARK_TEXT = "#1B1B1F";
+// from を to に少しずつ寄せ、isEnough を満たした最初の色を返す
+const shiftUntil = (from, to, isEnough) => {
+  for (let ratio = 0; ratio < 1; ratio += 0.02) {
+    const color = mixHex(from, to, ratio);
+    if (isEnough(color)) return color;
+  }
+  return to;
+};
+// 文字色は変えず、背景を文字と反対の明るさへ寄せる
+const readableBackground = (background, text) =>
+  shiftUntil(background, luminance(text) > 0.4 ? "#000000" : "#FFFFFF", (c) => contrast(text, c) >= MIN_CONTRAST);
+// 人アイコン: 明るすぎる色は濃い文字にし、それ以外は白文字のまま背景を調整する
+const memberPair = (color) => {
+  const text = contrast("#FFFFFF", color) >= 3 ? "#FFFFFF" : DARK_TEXT;
+  return { background: readableBackground(color, text), text };
+};
+
 // 配色の定義から、画面で使うCSS変数を組み立てる
 const themeVariables = ({ top, bottom, accent, onAccent, ink, members }) => {
   const dark = luminance(ink) > 0.4;
   const white = (alpha) => `rgba(255,255,255,${alpha})`;
   const paper = mixHex(top, bottom, 0.5);
-  const inkSoft = mixHex(ink, paper, 0.18);
+  // 中間色の背景では、白い半透明を重ねると白文字が読みにくくなるので暗い半透明にする
+  const whiteSurfaceIsReadable = !dark || contrast(ink, mixHex(top, "#FFFFFF", 0.14)) >= MIN_CONTRAST;
+  const surface = !dark ? white(0.56) : whiteSurfaceIsReadable ? white(0.14) : "rgba(0,0,0,0.16)";
+  // 補助テキストは背景に寄せて薄くするが、4.5:1 を下回らないところで止める
+  const backgrounds = dark
+    ? [top, mixHex(top, whiteSurfaceIsReadable ? "#FFFFFF" : "#000000", whiteSurfaceIsReadable ? 0.14 : 0.16)]
+    : [top, bottom];
+  const softBase = mixHex(ink, paper, 0.18);
+  const inkSoft = shiftUntil(softBase, ink, (c) => backgrounds.every((bg) => contrast(c, bg) >= MIN_CONTRAST));
   const [first, second] = members;
+  const memberVariables = [first, second, mixHex(first, "#000000", 0.25), mixHex(second, "#000000", 0.25)]
+    .map(memberPair)
+    .flatMap((pair, i) => [[`--member-${i}`, pair.background], [`--on-member-${i}`, pair.text]]);
   return {
     "color-scheme": dark ? "dark" : "light",
     // 時計まわり(単色)との境目が出ないよう、上の96pxは単色にして真下へグラデーションする
     "--background": `linear-gradient(180deg, ${top} 96px, ${bottom} 80%)`,
     "--paper": paper,
     "--top": top,
-    "--surface": white(dark ? 0.14 : 0.56),
+    "--surface": surface,
     "--key": white(dark ? 0.11 : 0.5),
     "--line": dark ? white(0.22) : "rgba(60,30,40,0.16)",
     "--ink": ink,
     "--ink-soft": inkSoft,
-    "--accent": accent,
+    "--accent": readableBackground(accent, onAccent),
     "--on-accent": onAccent,
-    "--member-0": first,
-    "--member-1": second,
-    "--member-2": mixHex(first, "#000000", 0.25),
-    "--member-3": mixHex(second, "#000000", 0.25),
+    ...Object.fromEntries(memberVariables),
   };
 };
 
@@ -244,7 +304,15 @@ const COLLECTIONS = ["members", "tags", "entries", "recurring", "settlements"];
 function createStore(db) {
   const col = (name) => db.collection(name);
   const reorderTags = (tags) => Promise.all(tags.map((t, order) => col("tags").doc(t.id).update({ order })));
+  const changeRecurring = ({ closeIds, endMonth, removeIds, add }) => {
+    const batch = db.batch();
+    closeIds.forEach((id) => batch.update(col("recurring").doc(id), { endMonth }));
+    removeIds.forEach((id) => batch.delete(col("recurring").doc(id)));
+    if (add) batch.set(col("recurring").doc(), add);
+    return batch.commit();
+  };
   return {
+    changeRecurring,
     subscribe(name, onRows, onError) {
       return col(name).onSnapshot((snap) => onRows(snap.docs.map((d) => ({ id: d.id, ...d.data() }))), onError);
     },
@@ -264,24 +332,24 @@ const { useState, useEffect, useRef } = React;
 const COLOR = {
   background: "var(--background)", paper: "var(--paper)", surface: "var(--surface)", key: "var(--key)",
   line: "var(--line)", ink: "var(--ink)", inkSoft: "var(--ink-soft)", accent: "var(--accent)", onAccent: "var(--on-accent)",
-  members: ["var(--member-0)", "var(--member-1)", "var(--member-2)", "var(--member-3)"],
+  members: [0, 1, 2, 3].map((i) => ({ background: `var(--member-${i})`, text: `var(--on-member-${i})` })),
 };
 const RADIUS = 10;
 const RULE = `1px solid ${COLOR.line}`;
-const FIELD = { background: COLOR.surface, border: "none", borderRadius: RADIUS, outline: "none", color: COLOR.ink };
+const FIELD = { background: COLOR.surface, border: "none", borderRadius: RADIUS, color: COLOR.ink, height: 44, fontSize: 16, minWidth: 0 }; // 16px未満だとiPhoneが入力時に拡大する
 const PAD = 20; // 左右の余白(画面幅の約5%)。全画面で左端を揃える
 const SECTION_GAP = 18; // かたまり同士は離し、見出しと中身は近づける
-const TITLE = { color: COLOR.ink, fontSize: 15, fontWeight: 700, margin: "0 0 4px" };
-const LABEL = { color: COLOR.inkSoft, fontSize: 12, fontWeight: 700, marginBottom: 4 };
+const TITLE = { color: COLOR.ink, fontSize: 16, fontWeight: 700, margin: "0 0 4px" };
+const LABEL = { color: COLOR.inkSoft, fontSize: 13, fontWeight: 700, marginBottom: 4 };
 const PAGE = { flex: 1, minHeight: 0, display: "flex", flexDirection: "column" };
 const SCROLL = { flex: 1, minHeight: 0, overflowY: "auto" };
 const ELLIPSIS = { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
 const chipStyle = (selected) => ({
-  flexShrink: 0, borderRadius: RADIUS, fontSize: 12,
+  borderRadius: RADIUS, fontSize: 13,
   background: selected ? COLOR.accent : COLOR.surface,
   color: selected ? COLOR.onAccent : COLOR.ink,
 });
-// 色は登録順で割り当てる
+// 色は登録順で割り当てる({ background, text })
 const memberColor = (members, id) =>
   COLOR.members[Math.max(0, members.findIndex((m) => m.id === id)) % COLOR.members.length];
 
@@ -311,7 +379,7 @@ function Icon({ name, size = 16, color = COLOR.inkSoft }) {
 
 function IconButton({ icon, label, onClick, size, color, padding = 4 }) {
   return (
-    <button onClick={onClick} aria-label={label} style={{ padding, display: "flex" }}>
+    <button className="hit" onClick={onClick} aria-label={label} style={{ padding, display: "flex" }}>
       <Icon name={icon} size={size} color={color} />
     </button>
   );
@@ -323,32 +391,60 @@ function Stamp({ member, members, size = 32 }) {
     <div title={member.name} style={{
       width: size, height: size, borderRadius: 999, flexShrink: 0,
       display: "flex", alignItems: "center", justifyContent: "center",
-      background: memberColor(members, member.id), color: "#FFFFFF", fontWeight: 700, fontSize: size * 0.42,
+      background: memberColor(members, member.id).background, color: memberColor(members, member.id).text,
+      fontWeight: 700, fontSize: size * 0.46,
     }}>{member.name.slice(0, 1)}</div>
   );
 }
 
-function TagChips({ tags, selected, onSelect, padding = "4px 10px", gap = 5, style }) {
+// ボタン自体は高さ44px、見た目のチップは32px
+function Chip({ selected, onClick, children, style }) {
   return (
-    <div style={{ display: "flex", gap, overflowX: "auto", flexShrink: 0, paddingBottom: 2, ...style }}>
-      {tags.map((t) => (
-        <button key={t.id} onClick={() => onSelect(t.name)} style={{ ...chipStyle(selected === t.name), padding }}>{t.name}</button>
+    <button onClick={onClick} aria-pressed={selected} style={{ display: "flex", flexShrink: 0, padding: "6px 0", ...style }}>
+      <span style={{ ...chipStyle(selected), flex: 1, height: 32, padding: "0 12px", display: "flex", alignItems: "center", justifyContent: "center", gap: 4, whiteSpace: "nowrap" }}>
+        {children}
+      </span>
+    </button>
+  );
+}
+
+// 等幅の切り替え。options: [[値, 表示名], ...]
+function Segmented({ options, value, onChange }) {
+  return (
+    <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+      {options.map(([key, label]) => (
+        <Chip key={key} selected={value === key} onClick={() => onChange(key)} style={{ flex: 1 }}>{label}</Chip>
       ))}
     </div>
   );
 }
 
-function MemberPicker({ members, selectedId, onSelect, size = 28 }) {
+function TagChips({ tags, selected, onSelect, style }) {
   return (
-    <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
-      {members.map((m) => (
-        <button key={m.id} onClick={() => onSelect(m.id)} style={{
-          padding: 2, borderRadius: 999, opacity: selectedId === m.id ? 1 : 0.4,
-          border: `2px solid ${selectedId === m.id ? COLOR.ink : "transparent"}`,
-        }}>
-          <Stamp member={m} members={members} size={size} />
-        </button>
+    <div style={{ display: "flex", gap: 6, overflowX: "auto", flexShrink: 0, ...style }}>
+      {tags.map((t) => (
+        <Chip key={t.id} selected={selected === t.name} onClick={() => onSelect(t.name)}>{t.name}</Chip>
       ))}
+    </div>
+  );
+}
+
+function MemberPicker({ members, selectedId, onSelect }) {
+  return (
+    <div style={{ display: "flex", gap: 8, flexShrink: 0, overflowX: "auto" }}>
+      {members.map((m) => {
+        const selected = selectedId === m.id;
+        return (
+          <button key={m.id} onClick={() => onSelect(m.id)} aria-pressed={selected} style={{
+            height: 44, padding: "0 14px 0 8px", borderRadius: 999, flexShrink: 0, display: "flex", alignItems: "center", gap: 6,
+            fontSize: 14, color: COLOR.ink, background: selected ? COLOR.surface : "transparent",
+            border: `2px solid ${selected ? COLOR.ink : COLOR.line}`,
+          }}>
+            <Stamp member={m} members={members} size={26} />
+            <span style={{ maxWidth: 96, ...ELLIPSIS }}>{m.name}</span>
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -358,9 +454,9 @@ function AddForm({ value, onChange, onSubmit, placeholder, disabled }) {
     <form onSubmit={(ev) => { ev.preventDefault(); if (!disabled) onSubmit(); }}
       style={{ display: "flex", gap: 8, flexShrink: 0, marginTop: 12 }}>
       <input value={value} onChange={(ev) => onChange(ev.target.value)} placeholder={placeholder}
-        style={{ flex: 1, minWidth: 0, padding: "7px 10px", fontSize: 12, ...FIELD }} />
+        aria-label={placeholder} style={{ ...FIELD, flex: 1, padding: "0 12px" }} />
       <button type="submit" disabled={disabled} style={{
-        padding: "0 16px", background: COLOR.accent, color: COLOR.onAccent, borderRadius: RADIUS, fontSize: 12,
+        padding: "0 18px", background: COLOR.accent, color: COLOR.onAccent, borderRadius: RADIUS, fontSize: 14,
         opacity: disabled ? 0.5 : 1,
       }}>追加</button>
     </form>
@@ -371,9 +467,9 @@ function ListScreen({ title, isEmpty, emptyText, children, form }) {
   return (
     <div style={{ ...PAGE, padding: `14px ${PAD}px` }}>
       <h2 style={TITLE}>{title}</h2>
-      <div style={{ ...SCROLL, display: "flex", flexDirection: "column", gap: 6 }}>
+      <div style={{ ...SCROLL, display: "flex", flexDirection: "column" }}>
         {children}
-        {isEmpty && <p style={{ color: COLOR.inkSoft, fontSize: 12 }}>{emptyText}</p>}
+        {isEmpty && <p style={{ color: COLOR.inkSoft, fontSize: 13 }}>{emptyText}</p>}
       </div>
       {form}
     </div>
@@ -504,7 +600,7 @@ function useSwipe() {
 
 // つまみをドラッグして並び替える(指・マウス共通)
 // 並び替え中は行のDOMが移動してつまみがイベントを失うので、window で受ける
-const ROW_HEIGHT = 42;
+const ROW_HEIGHT = 48; // 並び替えの1段の高さ。タグの行の高さと一致させる
 function useDragReorder(items, onReorder) {
   const [drag, setDrag] = useState(null); // { id, from, to, offset }
 
@@ -534,10 +630,10 @@ function useDragReorder(items, onReorder) {
 }
 
 /* ============ 7. 記録画面 ============ */
-function CalcKey({ children, onClick, background = COLOR.key, color = COLOR.ink }) {
+function CalcKey({ children, onClick, label, background = COLOR.key, color = COLOR.ink }) {
   return (
-    <button onClick={onClick} className="num" style={{
-      width: "100%", height: "100%", borderRadius: RADIUS, background, color, fontSize: 18,
+    <button onClick={onClick} aria-label={label} className="num" style={{
+      width: "100%", height: "100%", borderRadius: RADIUS, background, color, fontSize: 20,
       display: "flex", alignItems: "center", justifyContent: "center",
     }}>{children}</button>
   );
@@ -549,14 +645,14 @@ function Calculator({ calc, onChange }) {
     <CalcKey background={COLOR.line} onClick={() => onChange(calcPressOperator(calc, symbol))}>{label}</CalcKey>
   );
   return (
-    <div style={{ flex: "0 0 52%", minHeight: 0, display: "flex", flexDirection: "column" }}>
-      <div style={{ fontSize: 12, color: COLOR.inkSoft, textAlign: "right", minHeight: 14, overflow: "hidden", whiteSpace: "nowrap" }}>{calcExpression(calc)}</div>
-      <div className="num" style={{ fontSize: 26, color: COLOR.ink, textAlign: "right", paddingBottom: 2 }}>{fmtYen(calcTotal(calc))}</div>
+    <div style={{ flex: "1 0 250px", maxHeight: 440, display: "flex", flexDirection: "column" }}>
+      <div style={{ fontSize: 13, color: COLOR.inkSoft, textAlign: "right", minHeight: 18, overflow: "hidden", whiteSpace: "nowrap" }}>{calc.tokens.length > 0 && calcExpression(calc)}</div>
+      <div className="num" aria-live="polite" style={{ fontSize: 34, lineHeight: 1.2, color: COLOR.ink, textAlign: "right", paddingBottom: 2 }}>{fmtYen(calcTotal(calc))}</div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gridTemplateRows: "repeat(4,1fr)", gap: 6, marginTop: 6, flex: 1, minHeight: 0 }}>
         {["7", "8", "9"].map(digit)}
-        <CalcKey onClick={() => onChange(calcBackspace(calc))}><Icon name="backspace" color={COLOR.ink} /></CalcKey>
+        <CalcKey label="1文字消す" onClick={() => onChange(calcBackspace(calc))}><Icon name="backspace" color={COLOR.ink} /></CalcKey>
         {["4", "5", "6"].map(digit)}
-        <CalcKey onClick={() => onChange(EMPTY_CALC)}>C</CalcKey>
+        <CalcKey label="金額をすべて消す" onClick={() => onChange(EMPTY_CALC)}>C</CalcKey>
         {["1", "2", "3"].map(digit)}
         {operator("+", "+")}
         {["0", "00"].map(digit)}
@@ -570,10 +666,10 @@ function Calculator({ calc, onChange }) {
 const FREQUENCIES = [["monthly", "毎月"], ["yearly", "毎年"]];
 
 // 画面を切り替えても入力中の内容が残るよう、状態は App 側で持つ
-const emptyDraft = () => ({ calc: EMPTY_CALC, tag: "", memo: "", date: todayISO(), memberId: null, isRecurring: false, frequency: "monthly" });
+const emptyDraft = () => ({ calc: EMPTY_CALC, tag: "", memo: "", date: "", memberId: null, isRecurring: false, frequency: "monthly" });
 
 function AddScreen({ members, tags, draft, setDraft, onSave }) {
-  const [saved, setSaved] = useState(false);
+  const [saved, setSaved] = useState(""); // トーストの文言
   const patch = (changes) => setDraft((prev) => ({ ...prev, ...changes }));
   // 選んでいた人・タグが削除されたら先頭に戻す
   const memberId = members.some((m) => m.id === draft.memberId) ? draft.memberId : members[0]?.id;
@@ -583,15 +679,16 @@ function AddScreen({ members, tags, draft, setDraft, onSave }) {
 
   useEffect(() => {
     if (!saved) return;
-    const timer = setTimeout(() => setSaved(false), 1100);
+    const timer = setTimeout(() => setSaved(""), 2000);
     return () => clearTimeout(timer);
   }, [saved]);
 
   const save = () => {
     if (!canSave) return;
-    onSave({ amount, tag, memberId, memo: draft.memo.trim() }, draft);
+    // アプリを開いたまま日をまたいでも、日付を選んでいなければ保存時点の今日にする
+    onSave({ amount, tag, memberId, memo: draft.memo.trim() }, { ...draft, date: draft.date || todayISO() });
     patch({ calc: EMPTY_CALC, memo: "", isRecurring: false });
-    setSaved(true);
+    setSaved(`記録しました  ${tag} ${fmtYen(amount)}`);
   };
 
   if (members.length === 0 || tags.length === 0) {
@@ -604,44 +701,38 @@ function AddScreen({ members, tags, draft, setDraft, onSave }) {
   }
 
   return (
-    <div style={{ ...PAGE, padding: `12px ${PAD}px` }}>
+    <div style={PAGE}>
       {saved && (
-        <div className="save-pop" style={{
-          position: "fixed", top: "50%", left: "50%", transform: "translate(-50%,-50%)", zIndex: 50,
-          background: COLOR.accent, color: COLOR.onAccent, borderRadius: RADIUS, padding: "16px 40px",
-          fontSize: 26, fontWeight: 700, letterSpacing: 2, pointerEvents: "none",
-        }}>Saved</div>
-      )}
-      <Calculator calc={draft.calc} onChange={(calc) => patch({ calc })} />
-      <TagChips tags={tags} selected={tag} onSelect={(name) => patch({ tag: name })} padding="5px 12px" gap={6} style={{ marginTop: 14 }} />
-      <input value={draft.memo} onChange={(ev) => patch({ memo: ev.target.value })} placeholder="メモ(任意)"
-        style={{ flexShrink: 0, width: "100%", marginTop: 14, padding: "7px 10px", fontSize: 12, ...FIELD }} />
-
-      <div style={{ flexShrink: 0, display: "flex", gap: 6, marginTop: 14 }}>
-        <input type="date" value={draft.date} onChange={(ev) => patch({ date: ev.target.value })}
-          style={{ flex: 1, padding: "7px 8px", fontSize: 12, ...FIELD }} />
-        <button onClick={() => patch({ isRecurring: !draft.isRecurring })}
-          style={{ ...chipStyle(draft.isRecurring), display: "flex", alignItems: "center", gap: 4, padding: "7px 10px" }}>
-          <Icon name="repeat" size={12} color={draft.isRecurring ? COLOR.onAccent : COLOR.ink} />繰り返す
-        </button>
-      </div>
-      {draft.isRecurring && (
-        <div style={{ flexShrink: 0, display: "flex", gap: 6, marginTop: 6 }}>
-          {FREQUENCIES.map(([value, label]) => (
-            <button key={value} onClick={() => patch({ frequency: value })}
-              style={{ ...chipStyle(draft.frequency === value), flex: 1, padding: "6px 0" }}>{label}</button>
-          ))}
+        <div role="status" style={{ position: "fixed", left: 0, right: 0, bottom: "calc(env(safe-area-inset-bottom, 0px) + 156px)", zIndex: 50, display: "flex", justifyContent: "center", pointerEvents: "none" }}>
+          <div className="toast" style={{ background: COLOR.ink, color: COLOR.paper, borderRadius: RADIUS, padding: "10px 18px", fontSize: 14, fontWeight: 700, whiteSpace: "pre" }}>{saved}</div>
         </div>
       )}
+      {/* 入力欄は画面が低いときだけスクロール。「記録する」は下に固定する */}
+      <div style={{ ...SCROLL, display: "flex", flexDirection: "column", padding: `4px ${PAD}px 0` }}>
+      <Calculator calc={draft.calc} onChange={(calc) => patch({ calc })} />
+      <TagChips tags={tags} selected={tag} onSelect={(name) => patch({ tag: name })} style={{ marginTop: 6 }} />
+      <input value={draft.memo} onChange={(ev) => patch({ memo: ev.target.value })} placeholder="メモ(任意)" aria-label="メモ"
+        style={{ ...FIELD, flexShrink: 0, width: "100%", marginTop: 4, padding: "0 12px" }} />
 
-      <div style={{ marginTop: 14 }}>
+      <div style={{ flexShrink: 0, display: "flex", gap: 6, marginTop: 8, alignItems: "center" }}>
+        <input type="date" aria-label="日付" value={draft.date || todayISO()}
+          onChange={(ev) => patch({ date: ev.target.value === todayISO() ? "" : ev.target.value })}
+          style={{ ...FIELD, flex: 1, padding: "0 10px" }} />
+        <Chip selected={draft.isRecurring} onClick={() => patch({ isRecurring: !draft.isRecurring })}>
+          <Icon name="repeat" size={13} color={draft.isRecurring ? COLOR.onAccent : COLOR.ink} />繰り返す
+        </Chip>
+      </div>
+      {draft.isRecurring && <Segmented options={FREQUENCIES} value={draft.frequency} onChange={(frequency) => patch({ frequency })} />}
+
+      <div style={{ marginTop: 8, flexShrink: 0 }}>
         <MemberPicker members={members} selectedId={memberId} onSelect={(id) => patch({ memberId: id })} />
       </div>
 
-      <div style={{ flex: 1, minHeight: 64, display: "flex", alignItems: "center" }}>
+      </div>
+      <div style={{ flexShrink: 0, padding: `8px ${PAD}px` }}>
         <button onClick={save} disabled={!canSave} style={{
-          width: "100%", padding: 13, background: COLOR.accent, color: COLOR.onAccent,
-          borderRadius: RADIUS, fontWeight: 700, fontSize: 14, opacity: canSave ? 1 : 0.5,
+          width: "100%", height: 52, background: COLOR.accent, color: COLOR.onAccent,
+          borderRadius: RADIUS, fontWeight: 700, fontSize: 17, opacity: canSave ? 1 : 0.5,
         }}>記録する</button>
       </div>
     </div>
@@ -656,7 +747,7 @@ function MonthHeader({ monthKey, onMonthChange, total, change }) {
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 6, marginLeft: -4 }}>
           <IconButton icon="left" label="前の月" size={18} onClick={() => onMonthChange(shiftMonth(monthKey, -1))} />
-          <span className="num" style={{ color: COLOR.ink, fontSize: 15 }}>{fmtMonthJp(monthKey)}</span>
+          <span className="num" style={{ color: COLOR.ink, fontSize: 17, margin: "0 4px" }}>{fmtMonthJp(monthKey)}</span>
           <IconButton icon="right" label="次の月" size={18} onClick={() => onMonthChange(shiftMonth(monthKey, 1))} />
         </div>
         <IconButton icon="refresh" label="最新版に更新" size={15} padding={6} onClick={reload} />
@@ -664,7 +755,7 @@ function MonthHeader({ monthKey, onMonthChange, total, change }) {
       <div style={{ ...LABEL, marginTop: 8, marginBottom: 0 }}>合計</div>
       <div style={{ display: "flex", alignItems: "baseline", gap: 10, color: COLOR.ink }}>
         <div className="num" style={{ fontSize: 32, lineHeight: 1.15 }}>{fmtYen(total)}</div>
-        {change !== null && <span className="num" style={{ fontSize: 12 }}>{trendMark(change)} {Math.abs(change)}% 先月比</span>}
+        {change !== null && <span className="num" style={{ fontSize: 13 }}>{trendMark(change)} {Math.abs(change)}% 先月比</span>}
       </div>
     </div>
   );
@@ -686,7 +777,7 @@ function PaidButton({ paid, onToggle }) {
   const background = paid ? COLOR.accent : confirming ? COLOR.line : COLOR.surface;
   const color = paid ? COLOR.onAccent : COLOR.ink;
   return (
-    <button onClick={tap} style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 3, padding: "4px 8px", borderRadius: RADIUS, fontSize: 12, background, color }}>
+    <button className="hit" onClick={tap} style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 3, padding: "6px 10px", borderRadius: RADIUS, fontSize: 13, background, color }}>
       <Icon name="check" size={11} color={color} />
       {confirming ? "もう一度タップ" : paid ? "支払い済み" : "未払い"}
     </button>
@@ -695,11 +786,11 @@ function PaidButton({ paid, onToggle }) {
 
 function SplitBar({ split, members, monthKey, paid, onTogglePaid }) {
   return (
-    <div style={{ padding: "8px 10px", borderRadius: RADIUS, background: COLOR.surface, fontSize: 13, color: COLOR.ink, display: "flex", alignItems: "center", gap: 6 }}>
+    <div style={{ padding: "8px 10px", borderRadius: RADIUS, background: COLOR.surface, fontSize: 14, color: COLOR.ink, display: "flex", alignItems: "center", gap: 6 }}>
       {split.even ? <span>今のところ割り勘の差はありません</span> : (
         <React.Fragment>
           <Stamp member={split.payer} members={members} size={20} />
-          <span style={{ flex: 1, textDecoration: paid ? "line-through" : "none", opacity: paid ? 0.5 : 1 }}>
+          <span style={{ flex: 1, textDecoration: paid ? "line-through" : "none", color: paid ? COLOR.inkSoft : COLOR.ink }}>
             {split.payer.name}が{split.receiver.name}に <span className="num">{fmtYen(split.amount)}</span> 払う
           </span>
           <PaidButton key={monthKey} paid={paid} onToggle={onTogglePaid} />
@@ -716,9 +807,9 @@ function TagTrend({ tags, current, previous }) {
   return (
     <section>
       <div style={LABEL}>タグの推移</div>
-      <TagChips tags={tags} selected={tagName} onSelect={setSelected} padding="3px 10px" />
+      <TagChips tags={tags} selected={tagName} onSelect={setSelected} />
       {trend && (
-        <div style={{ display: "flex", justifyContent: "space-between", marginTop: 4, fontSize: 12, color: COLOR.ink }}>
+        <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 4, marginTop: 2, fontSize: 13, color: COLOR.ink }}>
           <span style={{ color: COLOR.inkSoft }}>{tagName}・今月 {fmtYen(trend.cur)}</span>
           <span className="num">
             {trendMark(trend.diff)} {fmtYen(Math.abs(trend.diff))}
@@ -737,45 +828,48 @@ function BarChart({ title, rows }) {
     <section>
       <div style={LABEL}>{title}</div>
       {rows.map((row) => (
-        <div key={row.key} style={{ display: "flex", alignItems: "center", gap: 8, height: 20, fontSize: 12, color: COLOR.ink }}>
-          <span style={{ width: 64, ...ELLIPSIS }}>{row.label}</span>
+        <div key={row.key} style={{ display: "flex", alignItems: "center", gap: 8, height: 24, fontSize: 13, color: COLOR.ink }}>
+          <span style={{ width: 68, ...ELLIPSIS }}>{row.label}</span>
           <div style={{ flex: 1 }}>
             <div style={{ width: `${(row.value / max) * 100}%`, height: 10, borderRadius: 3, background: row.color }} />
           </div>
-          <span className="num" style={{ width: 64, textAlign: "right" }}>{fmtYen(row.value)}</span>
+          <span className="num" style={{ minWidth: 72, textAlign: "right" }}>{fmtYen(row.value)}</span>
         </div>
       ))}
-      {rows.length === 0 && <div style={{ fontSize: 12, color: COLOR.inkSoft }}>記録なし</div>}
+      {rows.length === 0 && <div style={{ fontSize: 13, color: COLOR.inkSoft }}>記録なし</div>}
     </section>
   );
 }
 
-function EntryEditor({ entry, members, tags, onSave, onCancel }) {
+function EntryEditor({ entry, members, tags, onSave, onCancel, onDelete }) {
   const [form, setForm] = useState({
     amount: String(entry.amount), tag: entry.tag, date: entry.date, memo: entry.memo || "", memberId: entry.memberId,
   });
   const patch = (changes) => setForm((prev) => ({ ...prev, ...changes }));
-  const save = () => {
-    const amount = Math.round(Number(form.amount)) || 0;
-    if (amount <= 0 || !form.tag || !form.memberId || !form.date) return;
-    onSave({ ...form, amount, memo: form.memo.trim() });
-  };
-  const actionStyle = (background) => ({ background, borderRadius: RADIUS, padding: "0 10px", display: "flex", alignItems: "center" });
+  const amount = Math.round(Number(form.amount)) || 0;
+  const canSave = amount > 0 && form.tag && form.memberId && form.date;
+  const save = () => { if (canSave) onSave({ ...form, amount, memo: form.memo.trim() }); };
+  const actionStyle = (background, color) => ({
+    height: 44, padding: "0 16px", borderRadius: RADIUS, display: "flex", alignItems: "center", gap: 4, fontSize: 14, background, color,
+  });
   return (
     <div style={{ padding: 10, borderBottom: RULE, borderLeft: `3px solid ${COLOR.accent}`, display: "flex", flexDirection: "column", gap: 6 }}>
       <div style={{ display: "flex", gap: 6 }}>
-        <input type="number" inputMode="numeric" value={form.amount} onChange={(ev) => patch({ amount: ev.target.value })}
-          className="num" style={{ width: 90, padding: "5px 8px", fontSize: 13, ...FIELD }} />
-        <input type="date" value={form.date} onChange={(ev) => patch({ date: ev.target.value })}
-          style={{ flex: 1, padding: "5px 8px", fontSize: 11, ...FIELD }} />
+        <input type="number" inputMode="numeric" aria-label="金額" value={form.amount} onChange={(ev) => patch({ amount: ev.target.value })}
+          className="num" style={{ ...FIELD, width: 110, padding: "0 10px" }} />
+        <input type="date" aria-label="日付" value={form.date} onChange={(ev) => patch({ date: ev.target.value })}
+          style={{ ...FIELD, flex: 1, padding: "0 8px" }} />
       </div>
       <TagChips tags={tags} selected={form.tag} onSelect={(tag) => patch({ tag })} />
-      <MemberPicker members={members} selectedId={form.memberId} onSelect={(memberId) => patch({ memberId })} size={24} />
+      <MemberPicker members={members} selectedId={form.memberId} onSelect={(memberId) => patch({ memberId })} />
+      <input value={form.memo} onChange={(ev) => patch({ memo: ev.target.value })} placeholder="メモ" aria-label="メモ"
+        style={{ ...FIELD, flexShrink: 0, padding: "0 10px" }} />
       <div style={{ display: "flex", gap: 6 }}>
-        <input value={form.memo} onChange={(ev) => patch({ memo: ev.target.value })} placeholder="メモ"
-          style={{ flex: 1, minWidth: 0, padding: "5px 8px", fontSize: 11, ...FIELD }} />
-        <button onClick={save} aria-label="保存" style={actionStyle(COLOR.accent)}><Icon name="check" size={14} color={COLOR.onAccent} /></button>
-        <button onClick={onCancel} aria-label="キャンセル" style={actionStyle(COLOR.surface)}><Icon name="close" size={14} /></button>
+        <button onClick={onDelete} style={{ ...actionStyle("transparent", COLOR.ink), border: RULE, marginRight: "auto" }}>
+          <Icon name="trash" color={COLOR.ink} />削除
+        </button>
+        <button onClick={onCancel} style={actionStyle(COLOR.surface, COLOR.ink)}>キャンセル</button>
+        <button onClick={save} disabled={!canSave} style={{ ...actionStyle(COLOR.accent, COLOR.onAccent), opacity: canSave ? 1 : 0.5 }}>保存</button>
       </div>
     </div>
   );
@@ -786,26 +880,25 @@ function EntryRow({ entry, member, members, swipe, onEdit, onDelete }) {
   const transition = swipe.moving ? "none" : "all .2s ease";
   return (
     <div style={{ position: "relative", overflow: "hidden", borderBottom: RULE }}>
-      {/* 背景が透けるので、削除ボタンはスワイプした幅だけ出す */}
-      <button onClick={onDelete} aria-label="削除" style={{
+      {/* 背景が透けるので、削除ボタンはスワイプした幅だけ出す。閉じている間は読み上げ対象から外す */}
+      <button onClick={onDelete} aria-label="削除" aria-hidden={offset === 0} tabIndex={offset === 0 ? -1 : 0} style={{
         position: "absolute", top: 0, right: 0, bottom: 0, width: -offset, padding: 0, overflow: "hidden", transition,
         background: COLOR.accent, display: "flex", alignItems: "center", justifyContent: "center",
       }}>
         <Icon name="trash" color={COLOR.onAccent} />
       </button>
-      <div {...swipe.handlers(entry.id)} style={{
-        display: "flex", alignItems: "center", gap: 8, padding: "7px 0", color: COLOR.ink,
-        transform: `translateX(${offset}px)`, transition, touchAction: "pan-y",
-      }}>
-        <Stamp member={member} members={members} size={24} />
-        <div onClick={onEdit} style={{ flex: 1, minWidth: 0, minHeight: 34, display: "flex", flexDirection: "column", justifyContent: "center" }}>
-          <div style={{ fontSize: 13, display: "flex", alignItems: "center", gap: 3 }}>
-            {entry.tag}
-            {entry.isRecurring && <Icon name="repeat" size={11} color={COLOR.accent} />}
-          </div>
-          {entry.memo && <div style={{ color: COLOR.inkSoft, fontSize: 12, ...ELLIPSIS }}>{entry.memo}</div>}
-        </div>
-        <div className="num" style={{ fontSize: 14, minWidth: 76, textAlign: "right" }}>{fmtYen(entry.amount)}</div>
+      <div {...swipe.handlers(entry.id)} style={{ transform: `translateX(${offset}px)`, transition, touchAction: "pan-y" }}>
+        <button onClick={onEdit} style={{ width: "100%", display: "flex", alignItems: "center", gap: 8, minHeight: 52, padding: "6px 0", color: COLOR.ink, textAlign: "left" }}>
+          <Stamp member={member} members={members} size={26} />
+          <span style={{ flex: 1, minWidth: 0 }}>
+            <span style={{ fontSize: 15, display: "flex", alignItems: "center", gap: 3 }}>
+              {entry.tag}
+              {entry.isRecurring && <Icon name="repeat" size={12} color={COLOR.accent} />}
+            </span>
+            {entry.memo && <span style={{ display: "block", color: COLOR.inkSoft, fontSize: 13, ...ELLIPSIS }}>{entry.memo}</span>}
+          </span>
+          <span className="num" style={{ fontSize: 16, minWidth: 80, textAlign: "right" }}>{fmtYen(entry.amount)}</span>
+        </button>
       </div>
     </div>
   );
@@ -817,7 +910,7 @@ function EntryList({ entries, members, tags, onSave, onDelete }) {
   return (
     <div>
       {entries.length === 0 && (
-        <div style={{ textAlign: "center", padding: "24px 0", color: COLOR.inkSoft, fontSize: 12, border: `1px dashed ${COLOR.line}`, borderRadius: RADIUS }}>
+        <div style={{ textAlign: "center", padding: "24px 0", color: COLOR.inkSoft, fontSize: 13, border: `1px dashed ${COLOR.line}`, borderRadius: RADIUS }}>
           この月の記録はまだありません。
         </div>
       )}
@@ -827,7 +920,8 @@ function EntryList({ entries, members, tags, onSave, onDelete }) {
           {list.map((entry) => (editingId === entry.id ? (
             <EntryEditor key={entry.id} entry={entry} members={members} tags={tags}
               onSave={(changes) => { setEditingId(null); onSave(entry, changes); }}
-              onCancel={() => setEditingId(null)} />
+              onCancel={() => setEditingId(null)}
+              onDelete={() => { setEditingId(null); onDelete(entry); }} />
           ) : (
             <EntryRow key={entry.id} entry={entry} members={members} swipe={swipe}
               member={members.find((m) => m.id === entry.memberId)}
@@ -840,13 +934,15 @@ function EntryList({ entries, members, tags, onSave, onDelete }) {
   );
 }
 
-function LedgerScreen({ monthKey, onMonthChange, entries, previousEntries, members, tags, paid, onTogglePaid, onSaveEntry, onDeleteEntry }) {
+const LEDGER_VIEWS = [["summary", "内訳"], ["history", "履歴"]];
+
+function LedgerScreen({ view, onViewChange, monthKey, onMonthChange, entries, previousEntries, members, tags, paid, onTogglePaid, onSaveEntry, onDeleteEntry }) {
   const total = sumAmount(entries);
   const split = splitBill(members, entries);
   const tagRows = totalsBy(entries, "tag").map(([tag, value]) => ({ key: tag, label: tag, value, color: COLOR.accent }));
   const memberRows = totalsBy(entries, "memberId").flatMap(([id, value]) => {
     const member = members.find((m) => m.id === id);
-    return member ? [{ key: id, label: member.name, value, color: memberColor(members, id) }] : [];
+    return member ? [{ key: id, label: member.name, value, color: memberColor(members, id).background }] : [];
   });
   return (
     <div style={PAGE}>
@@ -854,10 +950,19 @@ function LedgerScreen({ monthKey, onMonthChange, entries, previousEntries, membe
         change={percentChange(total, sumAmount(previousEntries))} />
       <div style={{ ...SCROLL, padding: `12px ${PAD}px 8px`, display: "flex", flexDirection: "column", gap: SECTION_GAP }}>
         {split && <SplitBar split={split} members={members} monthKey={monthKey} paid={paid} onTogglePaid={onTogglePaid} />}
-        <BarChart title="タグ別" rows={tagRows} />
-        <BarChart title="人別" rows={memberRows} />
-        <TagTrend tags={tags} current={entries} previous={previousEntries} />
-        <EntryList key={monthKey} entries={entries} members={members} tags={tags} onSave={onSaveEntry} onDelete={onDeleteEntry} />
+        <div style={{ margin: "-6px 0" }}>
+          <Segmented options={LEDGER_VIEWS.map(([key, label]) => [key, key === "history" ? `${label}(${entries.length}件)` : label])}
+            value={view} onChange={onViewChange} />
+        </div>
+        {view === "summary" ? (
+          <React.Fragment>
+            <BarChart title="タグ別" rows={tagRows} />
+            <BarChart title="人別" rows={memberRows} />
+            <TagTrend tags={tags} current={entries} previous={previousEntries} />
+          </React.Fragment>
+        ) : (
+          <EntryList key={monthKey} entries={entries} members={members} tags={tags} onSave={onSaveEntry} onDelete={onDeleteEntry} />
+        )}
       </div>
     </div>
   );
@@ -877,12 +982,12 @@ function TagsScreen({ tags, onAdd, onRemove, onReorder }) {
         const dragging = dragId === t.id;
         return (
           <div key={t.id} style={{
-            display: "flex", alignItems: "center", gap: 8, padding: "6px 0 7px", borderBottom: RULE,
-            color: COLOR.ink, fontSize: 13, position: "relative",
+            display: "flex", alignItems: "center", gap: 8, height: ROW_HEIGHT, flexShrink: 0, borderBottom: RULE,
+            color: COLOR.ink, fontSize: 15, position: "relative",
             background: dragging ? COLOR.surface : "transparent", zIndex: dragging ? 2 : 1,
             transform: dragging ? `translateY(${offset}px) scale(1.02)` : "none",
           }}>
-            <button onPointerDown={startDrag(t.id)} aria-label="並び替え" style={{ padding: "6px 6px 6px 0", display: "flex", touchAction: "none", cursor: "grab" }}>
+            <button onPointerDown={startDrag(t.id)} aria-label="並び替え" style={{ width: 44, height: 44, flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", touchAction: "none", cursor: "grab" }}>
               <Icon name="grip" size={15} />
             </button>
             <span style={{ flex: 1 }}>{t.name}</span>
@@ -908,13 +1013,13 @@ function MemberSettings({ members, onAdd, onRemove }) {
   return (
     <Section title="メンバー">
       {members.map((m) => (
-        <div key={m.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "7px 0", borderBottom: RULE }}>
+        <div key={m.id} style={{ display: "flex", alignItems: "center", gap: 10, minHeight: 48, borderBottom: RULE }}>
           <Stamp member={m} members={members} size={28} />
-          <div style={{ flex: 1, fontSize: 13, color: COLOR.ink }}>{m.name}</div>
+          <div style={{ flex: 1, fontSize: 15, color: COLOR.ink }}>{m.name}</div>
           <IconButton icon="close" label={`${m.name}を削除`} size={14} onClick={() => onRemove(m)} />
         </div>
       ))}
-      {members.length === 0 && <p style={{ color: COLOR.inkSoft, fontSize: 12 }}>まだメンバーがいません。</p>}
+      {members.length === 0 && <p style={{ color: COLOR.inkSoft, fontSize: 13 }}>まだメンバーがいません。</p>}
       <AddForm value={name} onChange={setName} placeholder="名前(例:たろう)" disabled={!name.trim()}
         onSubmit={() => { onAdd(name.trim()); setName(""); }} />
     </Section>
@@ -924,7 +1029,7 @@ function MemberSettings({ members, onAdd, onRemove }) {
 function ThemeCard({ theme, selected, onSelect }) {
   return (
     <button onClick={() => onSelect(theme.id)} aria-pressed={selected} style={{
-      padding: 0, borderRadius: RADIUS, overflow: "hidden", color: theme.ink, fontSize: 12,
+      padding: 0, borderRadius: RADIUS, overflow: "hidden", color: theme.ink, fontSize: 13,
       background: `linear-gradient(165deg, ${theme.top}, ${theme.bottom})`,
       boxShadow: selected ? `0 0 0 2px ${COLOR.paper}, 0 0 0 4px ${COLOR.ink}` : `0 0 0 1px ${COLOR.line}`,
     }}>
@@ -966,9 +1071,9 @@ function UndoBar({ pending, onUndo }) {
   return (
     <div style={{ flexShrink: 0, padding: `0 ${PAD}px 6px`, display: "flex", flexDirection: "column", gap: 6 }}>
       {pending.map((p) => (
-        <div key={p.key} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, background: COLOR.ink, color: COLOR.paper, borderRadius: RADIUS, padding: "8px 12px", fontSize: 11 }}>
+        <div key={p.key} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, background: COLOR.ink, color: COLOR.paper, borderRadius: RADIUS, padding: "12px", fontSize: 13 }} role="status">
           <span style={ELLIPSIS}>{p.label}</span>
-          <button onClick={() => onUndo(p.key)} style={{ color: COLOR.paper, fontWeight: 700, textDecoration: "underline", flexShrink: 0 }}>元に戻す</button>
+          <button className="hit" onClick={() => onUndo(p.key)} style={{ color: COLOR.paper, fontWeight: 700, textDecoration: "underline", flexShrink: 0 }}>元に戻す</button>
         </div>
       ))}
     </div>
@@ -986,7 +1091,7 @@ function TabBar({ view, onChange }) {
             <button key={key} onClick={() => onChange(key)} aria-current={selected ? "page" : undefined} style={{
               flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 2, padding: "7px 0",
               borderRadius: RADIUS, background: selected ? COLOR.accent : "transparent",
-              color, fontSize: 11, fontWeight: selected ? 700 : 500,
+              color, fontSize: 12, fontWeight: selected ? 700 : 500,
             }}>
               <Icon name={icon} size={20} color={color} />
               {label}
@@ -1006,15 +1111,16 @@ function App() {
   const [view, setView] = useState("add");
   const [monthKey, setMonthKey] = useState(monthKeyOf(todayISO()));
   const [draft, setDraft] = useState(emptyDraft);
+  const [ledgerView, setLedgerView] = useState("summary");
   const { store, write } = data;
 
   const members = visible("members", data.members);
   const tags = visible("tags", data.tags);
   const monthEntries = (key) => visible("entries", entriesOfMonth(data.entries, data.recurring, key));
 
-  const remove = (collection, row, label, id = row.id, hideAs = collection) =>
-    requestDelete(`${hideAs}:${row.id}`, `${label}を削除しました`,
-      () => write(store.remove(collection, id), "削除に失敗しました。"));
+  const remove = (collection, row, label) =>
+    requestDelete(`${collection}:${row.id}`, `${label}を削除しました`,
+      () => write(store.remove(collection, row.id), "削除に失敗しました。"));
 
   const actions = {
     saveDraft: (fields, { date, isRecurring, frequency }) => write(
@@ -1025,13 +1131,23 @@ function App() {
     saveEntry: (entry, { date, ...fields }) => {
       if (!entry.isRecurring) return write(store.update("entries", entry.id, { ...fields, date }), "記録の更新に失敗しました。");
       const rule = data.recurring.find((r) => r.id === entry.recurringId);
-      if (!rule) return;
-      write(store.update("recurring", rule.id, { ...fields, anchorDate: nextAnchorDate(rule, entry.date, date) }), "記録の更新に失敗しました。");
+      const unchanged = date === entry.date && Object.entries(fields).every(([key, value]) => (entry[key] || "") === value);
+      if (!rule || unchanged) return;
+      // 開始日を表示中の月に移してから、編集した日付を反映する(日付が同じなら元の「日」を保つ)
+      const anchorDate = monthKeyOf(entry.date) + rule.anchorDate.slice(7);
+      const plan = planRecurringChange(data.recurring, rule.id, monthKeyOf(entry.date), {
+        ...fields, frequency: rule.frequency, anchorDate: nextAnchorDate({ ...rule, anchorDate }, entry.date, date),
+      });
+      write(store.changeRecurring(plan), "記録の更新に失敗しました。");
     },
     removeEntry: (entry) => {
       const label = `${entry.tag}(${fmtYen(entry.amount)})`;
-      if (entry.isRecurring) remove("recurring", entry, label, entry.recurringId, "entries");
-      else remove("entries", entry, label);
+      if (!entry.isRecurring) return remove("entries", entry, label);
+      const month = monthKeyOf(entry.date);
+      const plan = planRecurringChange(data.recurring, entry.recurringId, month, null);
+      if (!plan) return;
+      requestDelete(`entries:${entry.id}`, `繰り返しの${label}を${fmtMonthJp(month)}以降削除しました`,
+        () => write(store.changeRecurring(plan), "削除に失敗しました。"));
     },
     togglePaid: () => write(store.setPaid(monthKey, !data.paidMonths[monthKey]), "支払い状況の更新に失敗しました。"),
     addTag: (name) => {
@@ -1053,7 +1169,7 @@ function App() {
   const screens = {
     add: () => <AddScreen members={members} tags={tags} draft={draft} setDraft={setDraft} onSave={actions.saveDraft} />,
     ledger: () => (
-      <LedgerScreen monthKey={monthKey} onMonthChange={setMonthKey}
+      <LedgerScreen view={ledgerView} onViewChange={setLedgerView} monthKey={monthKey} onMonthChange={setMonthKey}
         entries={monthEntries(monthKey)} previousEntries={monthEntries(shiftMonth(monthKey, -1))}
         members={members} tags={tags} paid={!!data.paidMonths[monthKey]} onTogglePaid={actions.togglePaid}
         onSaveEntry={actions.saveEntry} onDeleteEntry={actions.removeEntry} />
@@ -1070,12 +1186,12 @@ function App() {
       <div style={{ width: "100%", maxWidth: 448, height: "100%", display: "flex", flexDirection: "column" }}>
         <div style={{ flexShrink: 0, height: "calc(env(safe-area-inset-top, 0px) + 12px)" }} />
         {!online && (
-          <div style={{ flexShrink: 0, padding: "5px 16px", background: COLOR.surface, color: COLOR.ink, fontSize: 11, textAlign: "center" }}>
+          <div style={{ flexShrink: 0, padding: "5px 16px", background: COLOR.surface, color: COLOR.ink, fontSize: 12, textAlign: "center" }}>
             オフライン中・つながったら自動で同期されます
           </div>
         )}
         {data.error && (
-          <div style={{ flexShrink: 0, padding: "6px 16px", background: COLOR.ink, color: COLOR.paper, fontSize: 11 }}>{data.error}</div>
+          <div style={{ flexShrink: 0, padding: "6px 16px", background: COLOR.ink, color: COLOR.paper, fontSize: 12 }}>{data.error}</div>
         )}
         {screens[view]()}
         <UndoBar pending={pending} onUndo={undo} />
